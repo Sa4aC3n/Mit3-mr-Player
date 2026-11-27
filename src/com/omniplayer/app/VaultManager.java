@@ -76,7 +76,7 @@ public final class VaultManager {
                 JSONObject o = raw.getJSONObject(i);
                 File f = new File(vaultDir, o.optString("file", ""));
                 if (f.exists() && f.length() > 0) {
-                    o.put("uri", Uri.fromFile(f).toString());
+                    o.put("uri", f.toURI().toString());
                     o.put("size", f.length());
                     valid.put(o);
                 }
@@ -137,7 +137,7 @@ public final class VaultManager {
         JSONObject item = new JSONObject()
                 .put("id", id)
                 .put("file", storedFileName)
-                .put("uri", Uri.fromFile(dst).toString())
+                .put("uri", dst.toURI().toString())
                 .put("title", title)
                 .put("kind", kind)
                 .put("badge", badge)

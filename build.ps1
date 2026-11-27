@@ -9,6 +9,9 @@ $APKSIGNER = "$SDK\build-tools\35.0.0\apksigner.bat"
 
 Write-Host "[1/3] Running Gradle Release Build & Unit Verification Tests..."
 & "$PSScriptRoot\gradlew.bat" assembleRelease testReleaseUnitTest --no-daemon
+if ($LASTEXITCODE -ne 0) {
+    throw "Gradle assembleRelease or testReleaseUnitTest failed with exit code $LASTEXITCODE"
+}
 
 $BUILT_APK = Get-ChildItem -Path "$PSScriptRoot\build\outputs\apk\release" -Filter "*.apk" | Select-Object -First 1
 if (-not $BUILT_APK) {
