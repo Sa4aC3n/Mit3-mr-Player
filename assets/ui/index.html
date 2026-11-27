@@ -25,8 +25,8 @@ input, select { font: inherit; color: inherit; }
 #bg { position: fixed; inset: 0; z-index: 0; }
 #bg svg { width: 100%; height: 100%; display: block; }
 #bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, color-mix(in srgb, var(--canvas) 22%, transparent), color-mix(in srgb, var(--canvas) 78%, transparent) 60%, var(--canvas)); }
-body.video-full #bg { display: none; }
-body.video-full { background: transparent; }
+body.video-full #bg { display: none !important; }
+html:has(body.video-full), body.video-full, body.video-full .app, body.video-full .views, body.video-full #vPlayer { background: transparent !important; }
 
 .app { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column; padding: var(--st) var(--sr) 0 var(--sl); }
 /* Pharaonic Ornamental Frieze & Cartouche Accents */
@@ -106,10 +106,10 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px;
 .row-btns { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
 
 /* video mode & synced lyrics overlay */
-body.video-full .top, body.video-full .nav { display: none; }
+body.video-full .top, body.video-full .nav { display: none !important; }
 body.video-full .app { padding: 0; }
 body.video-full #vPlayer { padding: 0; }
-body.video-full .stage .art, body.video-full #pMeta { display: none; }
+body.video-full #pEmpty, body.video-full #pStage, body.video-full .stage .art, body.video-full #pMeta { display: none !important; }
 #vOverlay { position: absolute; inset: 0; z-index: 3; display: none; }
 body.video-full #vOverlay { display: block; }
 .vo-top, .vo-bottom { position: absolute; left: 0; right: 0; padding: 12px calc(16px + var(--sr)) 12px calc(16px + var(--sl)); transition: opacity .25s; }

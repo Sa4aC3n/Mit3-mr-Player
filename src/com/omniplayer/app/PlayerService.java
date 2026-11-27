@@ -29,6 +29,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 import android.view.Surface;
+import android.view.SurfaceView;
 
 import androidx.annotation.OptIn;
 import androidx.media3.common.C;
@@ -118,6 +119,7 @@ public class PlayerService extends Service {
     boolean prepared, wantPlay, resumeNext;
     int videoW, videoH;
     Surface surface;
+    SurfaceView surfaceView;
     float speed = 1f;
     String repeat = "off"; // off | all | one
     String decoderMode = UniversalEngine.MODE_AUTO; // auto | hw+ | sw
@@ -169,6 +171,11 @@ public class PlayerService extends Service {
         }
         restore();
         rebuildExoPlayer();
+        if (MainActivity.activeInstance != null) {
+            this.listener = MainActivity.activeInstance;
+            setSurfaceView(MainActivity.activeInstance.video);
+            MainActivity.activeInstance.onServiceReady();
+        }
         main.postDelayed(tick, 180);
     }
 
@@ -222,7 +229,9 @@ public class PlayerService extends Service {
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build();
 
-        if (surface != null) {
+        if (surfaceView != null) {
+            exo.setVideoSurfaceView(surfaceView);
+        } else if (surface != null) {
             exo.setVideoSurface(surface);
         }
         applyFx();
@@ -231,6 +240,7 @@ public class PlayerService extends Service {
             @Override
             public void onVideoDecoderInitialized(EventTime eventTime, String decoderName, long initializedTimestampMs, long initializationDurationMs) {
                 activeVideoDecoder = decoderName;
+                syncVideoFormatDimensions();
                 changed();
             }
             @Override
@@ -246,6 +256,7 @@ public class PlayerService extends Service {
                 if (state == Player.STATE_READY) {
                     prepared = true;
                     autoFallbackAttempted = false;
+                    syncVideoFormatDimensions();
                     Item now = index >= 0 && index < list.size() ? list.get(index) : null;
                     int resumeAt = prefs.getInt("resume_pos", 0);
                     int dur = duration();
@@ -269,14 +280,20 @@ public class PlayerService extends Service {
 
             @Override
             public void onVideoSizeChanged(VideoSize videoSize) {
-                videoW = videoSize.width;
-                videoH = videoSize.height;
-                if (listener != null) listener.onVideoSize(videoW, videoH);
-                changed();
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoW = videoSize.width;
+                    videoH = videoSize.height;
+                    if (index >= 0 && index < list.size()) {
+                        list.get(index).kind = "video";
+                    }
+                    if (listener != null) listener.onVideoSize(videoW, videoH);
+                    changed();
+                }
             }
 
             @Override
             public void onTracksChanged(Tracks tracks) {
+                syncVideoFormatDimensions();
                 changed();
             }
 
@@ -453,7 +470,9 @@ public class PlayerService extends Service {
         prepared = false;
         wantPlay = autoplay;
         if (startPosMs < 0) {
-            videoW = videoH = 0;
+            boolean isKnownVideo = "video".equals(it.kind);
+            videoW = isKnownVideo ? 1280 : 0;
+            videoH = isKnownVideo ? 720 : 0;
             art = null;
             loopA = loopB = -1;
             selectedSubTrackGroup = -1;
@@ -466,6 +485,12 @@ public class PlayerService extends Service {
             exo.stop();
             exo.clearMediaItems();
 
+            if (surfaceView != null) {
+                exo.setVideoSurfaceView(surfaceView);
+            } else if (surface != null) {
+                exo.setVideoSurface(surface);
+            }
+
             MediaItem mediaItem = new MediaItem.Builder()
                     .setUri(Uri.parse(it.uri))
                     .build();
@@ -475,7 +500,6 @@ public class PlayerService extends Service {
                 exo.setMediaItem(mediaItem);
             }
             exo.setPlaybackParameters(new PlaybackParameters(speed, 1.0f));
-            exo.setVideoSurface(surface);
             exo.prepare();
             if (wantPlay && requestFocus()) {
                 exo.setPlayWhenReady(true);
@@ -614,9 +638,43 @@ public class PlayerService extends Service {
         } catch (Exception e) { return 0; }
     }
 
+    void syncVideoFormatDimensions() {
+        if (exo == null) return;
+        try {
+            Format vf = exo.getVideoFormat();
+            if (vf != null) {
+                if (index >= 0 && index < list.size()) {
+                    list.get(index).kind = "video";
+                }
+                if (vf.width > 0 && vf.height > 0 && (videoW <= 0 || videoH <= 0 || (videoW == 1280 && videoH == 720))) {
+                    videoW = vf.width;
+                    videoH = vf.height;
+                    if (listener != null) listener.onVideoSize(videoW, videoH);
+                } else if (videoW <= 0 || videoH <= 0) {
+                    videoW = 1280;
+                    videoH = 720;
+                    if (listener != null) listener.onVideoSize(videoW, videoH);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    void setSurfaceView(SurfaceView sv) {
+        this.surfaceView = sv;
+        if (sv != null && sv.getHolder() != null && sv.getHolder().getSurface() != null && sv.getHolder().getSurface().isValid()) {
+            this.surface = sv.getHolder().getSurface();
+        }
+        if (exo != null) {
+            try {
+                if (sv != null) exo.setVideoSurfaceView(sv);
+                else exo.clearVideoSurface();
+            } catch (Exception ignored) {}
+        }
+    }
+
     void setSurface(Surface s) {
         surface = s;
-        if (exo != null) {
+        if (exo != null && surfaceView == null) {
             try { exo.setVideoSurface(s); } catch (Exception ignored) {}
         }
     }
@@ -941,18 +999,21 @@ public class PlayerService extends Service {
             JSONArray a = new JSONArray();
             for (Item it : list) a.put(it.json());
             Item cur = index >= 0 && index < list.size() ? list.get(index) : null;
+            boolean hasVideoTrack = (videoW > 0 && videoH > 0)
+                    || (cur != null && "video".equals(cur.kind))
+                    || (exo != null && exo.getVideoFormat() != null);
             o.put("list", a)
                     .put("index", index)
                     .put("playing", isPlaying() || (wantPlay && !prepared && cur != null))
                     .put("pos", position())
                     .put("dur", duration())
                     .put("title", cur != null ? cur.title : "")
-                    .put("kind", cur != null ? cur.kind : "")
+                    .put("kind", hasVideoTrack ? "video" : (cur != null ? cur.kind : ""))
                     .put("uri", cur != null ? cur.uri : "")
                     .put("badge", cur != null ? cur.badge : "")
-                    .put("video", videoW > 0 && videoH > 0)
-                    .put("w", videoW)
-                    .put("h", videoH)
+                    .put("video", hasVideoTrack)
+                    .put("w", videoW > 0 ? videoW : (hasVideoTrack ? 1280 : 0))
+                    .put("h", videoH > 0 ? videoH : (hasVideoTrack ? 720 : 0))
                     .put("speed", speed)
                     .put("repeat", repeat)
                     .put("loopA", loopA)

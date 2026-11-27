@@ -65,6 +65,7 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity implements PlayerService.Listener {
     static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_SAVE_LIST = 13, REQ_LOAD_LIST = 14, REQ_SUBS = 15, REQ_PERM = 20;
+    static MainActivity activeInstance;
 
     WebView web;
     SurfaceView video;
@@ -83,6 +84,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        activeInstance = this;
         prefs = getSharedPreferences("ui", MODE_PRIVATE);
         Window w = getWindow();
         w.setStatusBarColor(Color.TRANSPARENT);
@@ -98,9 +100,18 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         video = new SurfaceView(this);
         root.addView(video, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, android.view.Gravity.CENTER));
         video.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder h) { PlayerService s = PlayerService.instance; if (s != null) s.setSurface(h.getSurface()); }
+            @Override public void surfaceCreated(SurfaceHolder h) {
+                PlayerService s = PlayerService.instance;
+                if (s != null) {
+                    s.setSurfaceView(video);
+                    s.setSurface(h.getSurface());
+                }
+            }
             @Override public void surfaceChanged(SurfaceHolder h, int f, int wd, int ht) {}
-            @Override public void surfaceDestroyed(SurfaceHolder h) { PlayerService s = PlayerService.instance; if (s != null) s.setSurface(null); }
+            @Override public void surfaceDestroyed(SurfaceHolder h) {
+                PlayerService s = PlayerService.instance;
+                if (s != null) s.setSurface(null);
+            }
         });
 
         web = new WebView(this);
@@ -146,14 +157,29 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         if (pageReady) handleIntent(i); else pendingIntent = i;
     }
 
+    void onServiceReady() {
+        main.post(() -> {
+            PlayerService s = PlayerService.instance;
+            if (s != null) {
+                s.listener = this;
+                s.setSurfaceView(video);
+                if (pageReady) {
+                    s.prepareRemembered(prefs.getBoolean("resume", true), prefs.getBoolean("rewind5s", true));
+                    pushState();
+                }
+            }
+        });
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        activeInstance = this;
         pickerBusy = false;
         PlayerService s = PlayerService.instance;
         if (s != null) {
             s.listener = this;
-            s.setSurface(video.getHolder().getSurface().isValid() ? video.getHolder().getSurface() : null);
+            s.setSurfaceView(video);
         }
         pushState();
     }
@@ -171,8 +197,9 @@ public class MainActivity extends Activity implements PlayerService.Listener {
 
     @Override
     protected void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
         PlayerService s = PlayerService.instance;
-        if (s != null && s.listener == this) { s.listener = null; s.setSurface(null); }
+        if (s != null && s.listener == this) { s.listener = null; s.setSurfaceView(null); s.setSurface(null); }
         web.destroy();
         super.onDestroy();
     }
@@ -234,6 +261,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         PlayerService s = PlayerService.instance;
         if (s != null) {
             s.listener = this;
+            s.setSurfaceView(video);
             s.prepareRemembered(prefs.getBoolean("resume", true), prefs.getBoolean("rewind5s", true));
         }
         js("OP.boot(" + JSONObject.quote(bootJson().toString()) + ")");
@@ -281,9 +309,12 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     void pushState() {
         PlayerService s = PlayerService.instance;
         if (s == null || !pageReady) return;
-        boolean videoOn = s.videoW > 0 && s.videoH > 0 && "video".equals(cur(s));
-        video.setVisibility(videoOn ? View.VISIBLE : View.INVISIBLE);
-        if (videoOn) layoutVideo(s.videoW, s.videoH);
+        boolean videoOn = "video".equals(cur(s)) || (s.videoW > 0 && s.videoH > 0);
+        // CRITICAL: Never set SurfaceView to View.INVISIBLE or View.GONE, because Android destroys its underlying Surface!
+        video.setVisibility(View.VISIBLE);
+        if (videoOn) {
+            layoutVideo(s.videoW > 0 ? s.videoW : 1280, s.videoH > 0 ? s.videoH : 720);
+        }
         if (s.isPlaying() && videoOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         js("OP.state(" + s.state() + ")");
