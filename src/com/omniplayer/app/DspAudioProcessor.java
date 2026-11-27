@@ -444,6 +444,30 @@ public final class DspAudioProcessor implements AudioProcessor {
         return sign * (0.88 + 0.115 * Math.tanh((abs - 0.88) / 0.115));
     }
 
+    /**
+     * Computes the target Android AudioManager STREAM_MUSIC hardware step (0..maxStreamVol)
+     * for a continuous touch-gesture volume in [0.0, 1.0].
+     * Uses ceiling so low percentages (1%..6%) stay at hardware step 1 while sub-step gain scales smoothly.
+     */
+    public static int computeHardwareVolumeStep(float normalizedVol, int maxStreamVol) {
+        int max = Math.max(1, maxStreamVol);
+        float clamped = Math.max(0f, Math.min(1f, normalizedVol));
+        if (clamped <= 0.004f) return 0;
+        return Math.max(1, Math.min(max, (int) Math.ceil(clamped * max)));
+    }
+
+    /**
+     * Computes the continuous ExoPlayer sub-step gain multiplier (0.0..1.0) within the active hardware step
+     * so that (hardwareStep / maxStreamVol) * subStepGain == normalizedVol with continuous 1% precision.
+     */
+    public static float computeSubStepAudioGain(float normalizedVol, int maxStreamVol) {
+        int max = Math.max(1, maxStreamVol);
+        float clamped = Math.max(0f, Math.min(1f, normalizedVol));
+        int step = computeHardwareVolumeStep(clamped, max);
+        if (step <= 0) return 0f;
+        return Math.max(0f, Math.min(1f, (clamped * max) / (float) step));
+    }
+
     @Override
     public void queueEndOfStream() {
         inputEnded = true;

@@ -56,6 +56,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Main Screen for OmniPlayer:
@@ -73,6 +74,13 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     final Handler main = new Handler(Looper.getMainLooper());
     final ExecutorService io = Executors.newSingleThreadExecutor();
     SharedPreferences prefs;
+    AudioManager am;
+    int maxMusicVolume = 15;
+    volatile int lastVolumeStep = -1;
+    volatile float pendingBrightness = 0.6f;
+    volatile float pendingSubGain = 1.0f;
+    final AtomicBoolean brightnessScheduled = new AtomicBoolean(false);
+    final AtomicBoolean volumeScheduled = new AtomicBoolean(false);
     boolean pageReady, statePending;
     Intent pendingIntent;
     Runnable afterPermission;
@@ -98,6 +106,11 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         else w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am != null) {
+            maxMusicVolume = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            lastVolumeStep = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        }
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -245,6 +258,16 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         PlayerService s = PlayerService.instance;
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            if (s != null && s.exo != null) s.exo.setVolume(1f);
+            lastVolumeStep = -1;
+            main.postDelayed(() -> {
+                if (am != null) {
+                    float v = am.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) Math.max(1, maxMusicVolume);
+                    js(String.format(Locale.US, "window.OP&&OP.syncVol&&OP.syncVol(%.3f)", v));
+                }
+            }, 30);
+        }
         if (s != null) {
             switch (code) {
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: s.toggle(); return true;
@@ -321,6 +344,7 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
                     .put("hasAccel", sensorMgr != null && sensorMgr.hasAccelerometer())
                     .put("hasProximity", sensorMgr != null && sensorMgr.hasProximitySensor())
                     .put("vaultHasPin", VaultManager.hasPin(prefs))
+                    .put("volume", am != null ? (am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / Math.max(1, maxMusicVolume)) : 50)
                     .put("sdk", Build.VERSION.SDK_INT);
         } catch (Exception ignored) {}
         return o;
@@ -849,11 +873,57 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         } catch (Exception ignored) {}
     }
 
+    // ---- Fast Zero-Latency Volume & Brightness Control ----------------------
+
+    void applyBrightnessFast(float v) {
+        pendingBrightness = v < 0f ? -1f : Math.max(0.01f, Math.min(1.0f, v));
+        if (brightnessScheduled.compareAndSet(false, true)) {
+            main.postAtFrontOfQueue(() -> {
+                brightnessScheduled.set(false);
+                float target = pendingBrightness;
+                Window w = getWindow();
+                if (w != null) {
+                    WindowManager.LayoutParams lp = w.getAttributes();
+                    float next = target < 0f ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : target;
+                    if (Math.abs(lp.screenBrightness - next) > 0.002f) {
+                        lp.screenBrightness = next;
+                        w.setAttributes(lp);
+                    }
+                }
+            });
+        }
+    }
+
+    void applyVolumeFast(float v) {
+        float clamped = Math.max(0f, Math.min(1f, v));
+        if (am != null) {
+            int targetStep = DspAudioProcessor.computeHardwareVolumeStep(clamped, maxMusicVolume);
+            if (targetStep != lastVolumeStep) {
+                lastVolumeStep = targetStep;
+                try {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0);
+                } catch (Exception ignored) {}
+            }
+            pendingSubGain = DspAudioProcessor.computeSubStepAudioGain(clamped, maxMusicVolume);
+            if (volumeScheduled.compareAndSet(false, true)) {
+                main.postAtFrontOfQueue(() -> {
+                    volumeScheduled.set(false);
+                    PlayerService s = PlayerService.instance;
+                    if (s != null && s.exo != null) {
+                        s.exo.setVolume(pendingSubGain);
+                    }
+                });
+            }
+        }
+    }
+
     // ---- JavascriptInterface Bridge -----------------------------------------
 
     final class Bridge {
         @JavascriptInterface public void cmd(String json) { main.post(() -> run(json)); }
         @JavascriptInterface public String version() { return BuildInfo.VERSION; }
+        @JavascriptInterface public void setVolumeFast(float v) { applyVolumeFast(v); }
+        @JavascriptInterface public void setBrightnessFast(float v) { applyBrightnessFast(v); }
         @JavascriptInterface public void thumb(String uri, String kind) {
             Thumbs.getData(MainActivity.this, uri, kind, 160, d -> js("OP.thumb(" + JSONObject.quote(uri) + "," + JSONObject.quote(d) + ")"));
         }
@@ -861,8 +931,8 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
             Thumbs.getData(MainActivity.this, uri, kind, 640, d -> js("OP.art(" + JSONObject.quote(uri) + "," + JSONObject.quote(d) + ")"));
         }
         @JavascriptInterface public int volume() {
-            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-            return am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            return am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / Math.max(1, maxMusicVolume);
         }
     }
 
@@ -988,16 +1058,11 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
                 }
                 case "zoom": zoom = o.optString("v", "fit"); if (s != null) layoutVideo(s.videoW, s.videoH); break;
                 case "brightness": {
-                    WindowManager.LayoutParams lp = getWindow().getAttributes();
-                    double v = o.optDouble("v", -1);
-                    lp.screenBrightness = v < 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : (float) Math.max(0.02, Math.min(1, v));
-                    getWindow().setAttributes(lp);
+                    applyBrightnessFast((float) o.optDouble("v", -1));
                     break;
                 }
                 case "volume": {
-                    AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-                    int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (int) Math.round(Math.max(0, Math.min(1, o.optDouble("v"))) * max), 0);
+                    applyVolumeFast((float) o.optDouble("v", 0.5));
                     break;
                 }
                 case "toast": Toast.makeText(this, o.optString("v"), Toast.LENGTH_SHORT).show(); break;

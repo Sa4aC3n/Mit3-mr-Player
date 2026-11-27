@@ -324,4 +324,32 @@ public class EngineVerificationTest {
             tempVault.delete();
         }
     }
+
+    @Test
+    public void testInstantTouchVolumeSubStepInterpolationAndZeroRedundantIpc() {
+        int maxSteps = 15;
+        assertEquals(0, DspAudioProcessor.computeHardwareVolumeStep(0.0f, maxSteps));
+        assertEquals(0.0f, DspAudioProcessor.computeSubStepAudioGain(0.0f, maxSteps), 0.0001f);
+
+        int transitions = 0;
+        int prevStep = 0;
+        for (int pct = 1; pct <= 100; pct++) {
+            float targetVol = pct / 100.0f;
+            int step = DspAudioProcessor.computeHardwareVolumeStep(targetVol, maxSteps);
+            float subGain = DspAudioProcessor.computeSubStepAudioGain(targetVol, maxSteps);
+            assertTrue("Step must be > 0 for audible volume " + pct + "%", step >= 1 && step <= maxSteps);
+            assertTrue("Sub-step gain must be in (0, 1]", subGain > 0f && subGain <= 1.0f);
+
+            // Effective output = (step / maxSteps) * subGain must match targetVol with < 0.1% error
+            float effectiveVol = (step / (float) maxSteps) * subGain;
+            assertEquals("Continuous 1% volume resolution at " + pct + "%", targetVol, effectiveVol, 0.001f);
+
+            if (step != prevStep) {
+                transitions++;
+                prevStep = step;
+            }
+        }
+        // Hardware Binder IPC transitions across 100% swipe must never exceed maxSteps (15)
+        assertEquals("Hardware volume Binder IPC calls must be deduplicated to exactly 15 steps", maxSteps, transitions);
+    }
 }

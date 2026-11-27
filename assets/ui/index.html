@@ -110,7 +110,8 @@ body.video-full .top, body.video-full .nav { display: none !important; }
 body.video-full .app { padding: 0; }
 body.video-full #vPlayer { padding: 0; }
 body.video-full #pEmpty, body.video-full #pStage, body.video-full .stage .art, body.video-full #pMeta { display: none !important; }
-#vOverlay { position: absolute; inset: 0; z-index: 3; display: none; }
+#vOverlay { position: absolute; inset: 0; z-index: 3; display: none; touch-action: none; }
+#pStage { touch-action: none; }
 body.video-full #vOverlay { display: block; }
 .vo-top, .vo-bottom { position: absolute; left: 0; right: 0; padding: 12px calc(16px + var(--sr)) 12px calc(16px + var(--sl)); transition: opacity .25s; }
 .vo-top { top: 0; padding-top: calc(10px + var(--st)); display: flex; align-items: center; gap: 6px; background: linear-gradient(rgba(0,0,0,.72), transparent); color: #fff; }
@@ -120,11 +121,11 @@ body.video-full #vOverlay { display: block; }
 .vo-bottom .ctrls { margin: 0; }
 .vo-bottom .icon-btn, .vo-top .icon-btn { color: #fff; }
 #vOverlay.hide .vo-top, #vOverlay.hide .vo-bottom { opacity: 0; pointer-events: none; }
-.gest { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); padding: 12px 18px; border-radius: 16px; background: rgba(0,0,0,.65); color: #fff;
-  font-weight: 700; font-size: 17px; display: none; align-items: center; gap: 10px; direction: ltr; backdrop-filter: blur(10px); }
+.gest { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); padding: 12px 18px; border-radius: 16px; background: rgba(0,0,0,.72); color: #fff;
+  font-weight: 700; font-size: 17px; display: none; align-items: center; gap: 10px; direction: ltr; backdrop-filter: blur(10px); z-index: 15; pointer-events: none; will-change: transform, opacity; }
 .gest.on { display: flex; }
 .gest i { display: block; width: 110px; height: 5px; border-radius: 4px; background: rgba(255,255,255,.25); overflow: hidden; }
-.gest i b { display: block; height: 100%; background: var(--accent); }
+.gest i b { display: block; width: 100%; height: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(0); transition: none !important; will-change: transform; }
 .lock-btn { position: absolute; top: 50%; transform: translateY(-50%); left: calc(14px + var(--sl)); width: 46px; height: 46px; border-radius: 50%; background: rgba(0,0,0,.5); color: #fff; display: none; place-items: center; }
 body.video-full .lock-btn { display: grid; }
 #vOverlay.locked .vo-top, #vOverlay.locked .vo-bottom { display: none; }
@@ -348,7 +349,6 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
           <button class="icon-btn" data-act="videoMenu" aria-label="More"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></svg></button>
         </div>
         <button class="lock-btn" id="bLock" aria-label="Lock"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
-        <div class="gest" id="gest"><span id="gestT"></span><i><b id="gestB"></b></i></div>
         <div class="vo-bottom">
           <div class="seek"><span id="vPos">0:00</span><input type="range" id="vSeek" min="0" max="1000" value="0"><span id="vDur">0:00</span></div>
           <div class="ctrls">
@@ -361,6 +361,7 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
           </div>
         </div>
       </div>
+      <div class="gest" id="gest"><span id="gestT"></span><i><b id="gestB"></b></i></div>
       <div id="subs"></div>
     </section>
 
@@ -1127,53 +1128,110 @@ function showControls() {
 }
 $("bLock").addEventListener("click", (e) => { e.stopPropagation(); locked = !locked; $("vOverlay").classList.toggle("locked", locked); toast(T(locked ? "Screen locked: tap the lock to unlock" : "Unlocked")); showControls(); });
 
+let liveVol = 0.5, liveBright = 0.6;
 (() => {
   const o = $("vOverlay");
-  let st = null, lastTap = 0, tapTimer = 0, bright = -1, vol = 0.5;
-  const gest = (txt, frac) => { $("gest").classList.add("on"); $("gestT").textContent = txt; $("gestB").style.width = Math.round(frac * 100) + "%"; };
-  const gestOff = () => setTimeout(() => $("gest").classList.remove("on"), 500);
-  o.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button, input, .vo-top, .vo-bottom")) return;
-    st = { x: e.clientX, y: e.clientY, t: performance.now(), mode: null, pos: curPos(), w: o.clientWidth, h: o.clientHeight };
-    vol = (bridge.volume ? bridge.volume() : 50) / 100;
-    if (bright < 0) bright = 0.6;
-  });
-  o.addEventListener("pointermove", (e) => {
-    if (!st || locked) return;
-    const dx = e.clientX - st.x, dy = e.clientY - st.y;
-    if (!st.mode && Math.hypot(dx, dy) > 18) st.mode = Math.abs(dx) > Math.abs(dy) ? "seek" : (st.x < st.w / 2 ? (lang === "ar" ? "vol" : "bright") : (lang === "ar" ? "bright" : "vol"));
-    if (st.mode === "seek" && S.dur) {
-      st.to = Math.max(0, Math.min(S.dur, st.pos + (dx / st.w) * Math.min(S.dur, 180000)));
-      gest(fmt(st.to) + " / " + fmt(S.dur), st.to / S.dur);
-    } else if (st.mode === "vol") {
-      st.v = Math.max(0, Math.min(1, vol - dy / (st.h * 0.7)));
-      send({ a: "volume", v: st.v }); gest("🔊 " + Math.round(st.v * 100) + "%", st.v);
-    } else if (st.mode === "bright") {
-      st.b = Math.max(0.02, Math.min(1, bright - dy / (st.h * 0.7)));
-      send({ a: "brightness", v: st.b }); gest("☀ " + Math.round(st.b * 100) + "%", st.b);
-    }
-  });
-  const up = () => {
-    if (!st) return;
-    const s = st; st = null;
-    if (s.mode === "seek" && s.to !== undefined) { send({ a: "seek", ms: Math.round(s.to) }); S.pos = s.to; stateAt = performance.now(); gestOff(); return; }
-    if (s.mode === "bright") { bright = s.b; gestOff(); return; }
-    if (s.mode === "vol") { gestOff(); return; }
-    if (s.mode) return;
-    const now = performance.now();
-    if (!locked && now - lastTap < 300) {
-      clearTimeout(tapTimer); lastTap = 0;
-      const third = s.w / 3, skip = (P.skip || 10) * 1000;
-      if (s.x < third) { send({ a: "seekBy", ms: lang === "ar" ? skip : -skip }); gest((lang === "ar" ? "+" : "−") + (P.skip || 10) + "s", 0); gestOff(); }
-      else if (s.x > 2 * third) { send({ a: "seekBy", ms: lang === "ar" ? -skip : skip }); gest((lang === "ar" ? "−" : "+") + (P.skip || 10) + "s", 0); gestOff(); }
-      else send({ a: "toggle" });
-      return;
-    }
-    lastTap = now;
-    tapTimer = setTimeout(() => { if (o.classList.contains("hide")) showControls(); else o.classList.add("hide"); }, 280);
+  const stage = $("pStage");
+  const gEl = $("gest"), gTxt = $("gestT"), gBar = $("gestB");
+  let st = null, lastTap = 0, tapTimer = 0, gestHideT = 0;
+  const gest = (txt, frac) => {
+    clearTimeout(gestHideT);
+    gEl.classList.add("on");
+    gTxt.textContent = txt;
+    gBar.style.transform = `scaleX(${Math.max(0, Math.min(1, frac)).toFixed(3)})`;
   };
-  o.addEventListener("pointerup", up);
-  o.addEventListener("pointercancel", () => { st = null; });
+  const gestOff = () => {
+    clearTimeout(gestHideT);
+    gestHideT = setTimeout(() => gEl.classList.remove("on"), 420);
+  };
+  const setVolInstant = (v) => {
+    liveVol = v;
+    if (bridge.setVolumeFast) bridge.setVolumeFast(v);
+    else send({ a: "volume", v });
+  };
+  const setBrightInstant = (b) => {
+    liveBright = b;
+    if (bridge.setBrightnessFast) bridge.setBrightnessFast(b);
+    else send({ a: "brightness", v: b });
+  };
+
+  function bindTouchGestures(el, isVideoOverlay) {
+    el.addEventListener("touchmove", (e) => { if (st && !locked) e.preventDefault(); }, { passive: false });
+    el.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button, input, select, a, .seek")) return;
+      const rect = el.getBoundingClientRect();
+      st = {
+        id: e.pointerId,
+        el,
+        isVideoOverlay,
+        x: e.clientX,
+        y: e.clientY,
+        x0: e.clientX,
+        y0: e.clientY,
+        t: performance.now(),
+        mode: null,
+        pos: curPos(),
+        v0: liveVol,
+        b0: liveBright,
+        v: liveVol,
+        b: liveBright,
+        w: Math.max(200, rect.width || el.clientWidth || window.innerWidth),
+        h: Math.max(200, rect.height || el.clientHeight || window.innerHeight)
+      };
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (!st || st.el !== el || locked) return;
+      const rawDx = e.clientX - st.x, rawDy = e.clientY - st.y;
+      if (!st.mode) {
+        if (Math.hypot(rawDx, rawDy) < 5) return;
+        const horiz = Math.abs(rawDx) > Math.abs(rawDy) * 1.15;
+        st.mode = horiz ? "seek" : ((st.x < st.w / 2) ? (lang === "ar" ? "vol" : "bright") : (lang === "ar" ? "bright" : "vol"));
+        // Anchor at the exact lock-in coordinate so movement starts at 0% delta with zero jump
+        st.x0 = e.clientX;
+        st.y0 = e.clientY;
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      const dx = e.clientX - st.x0, dy = e.clientY - st.y0;
+      const vSpan = Math.max(160, st.h * 0.52);
+      if (st.mode === "seek" && S.dur) {
+        st.to = Math.max(0, Math.min(S.dur, st.pos + (dx / st.w) * Math.min(S.dur, 180000)));
+        gest(fmt(st.to) + " / " + fmt(S.dur), st.to / S.dur);
+      } else if (st.mode === "vol") {
+        st.v = Math.max(0, Math.min(1, st.v0 - dy / vSpan));
+        setVolInstant(st.v);
+        gest("🔊 " + Math.round(st.v * 100) + "%", st.v);
+      } else if (st.mode === "bright") {
+        st.b = Math.max(0.01, Math.min(1, st.b0 - dy / vSpan));
+        setBrightInstant(st.b);
+        gest("☀ " + Math.round(st.b * 100) + "%", st.b);
+      }
+    });
+    const up = (e) => {
+      if (!st || st.el !== el) return;
+      const s = st; st = null;
+      try { if (e && e.pointerId !== undefined && el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (s.mode === "seek" && s.to !== undefined) { send({ a: "seek", ms: Math.round(s.to) }); S.pos = s.to; stateAt = performance.now(); gestOff(); return; }
+      if (s.mode === "bright") { liveBright = s.b; gestOff(); return; }
+      if (s.mode === "vol") { liveVol = s.v; gestOff(); return; }
+      if (s.mode || !s.isVideoOverlay) return;
+      const now = performance.now();
+      if (!locked && now - lastTap < 300) {
+        clearTimeout(tapTimer); lastTap = 0;
+        const third = s.w / 3, skip = (P.skip || 10) * 1000;
+        if (s.x < third) { send({ a: "seekBy", ms: lang === "ar" ? skip : -skip }); gest((lang === "ar" ? "+" : "−") + (P.skip || 10) + "s", 0); gestOff(); }
+        else if (s.x > 2 * third) { send({ a: "seekBy", ms: lang === "ar" ? -skip : skip }); gest((lang === "ar" ? "−" : "+") + (P.skip || 10) + "s", 0); gestOff(); }
+        else send({ a: "toggle" });
+        return;
+      }
+      lastTap = now;
+      tapTimer = setTimeout(() => { if (o.classList.contains("hide")) showControls(); else o.classList.add("hide"); }, 250);
+    };
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", () => { st = null; gestOff(); });
+  }
+
+  bindTouchGestures(o, true);
+  if (stage) bindTouchGestures(stage, false);
 })();
 
 /* ---------- Universal Subtitles & Lyrics (.srt / .vtt / .ass / .ssa / .smi / .sub / .lrc) ---------- */
@@ -1454,6 +1512,7 @@ window.OP = {
     HAS_ACCEL = b.hasAccel !== false;
     HAS_PROX = b.hasProximity !== false;
     VAULT_HAS_PIN = !!b.vaultHasPin;
+    if (typeof b.volume === "number") liveVol = Math.max(0, Math.min(1, b.volume / 100));
     const f = b.fx || {};
     FX = { eq: !!f.eq, pre: +f.pre || 0, bands: (f.bands && f.bands.length === 10) ? f.bands.map(Number) : FX.bands, norm: !!f.norm, amp: f.amp || 100, vocal: f.vocal || "off", spatial: f.spatial || "off", silenceSkip: !!f.silenceSkip, savedSilenceSec: f.savedSilenceSec || 0, preset: P.fxPreset || "Flat", deviceBands: f.deviceBands || 10, true10Band: f.true10Band !== false };
     $("verL").textContent = "v" + (b.version || "1.0.0");
@@ -1504,6 +1563,7 @@ window.OP = {
     }
   },
   mediaInfo(info) { showMediaInfoModal(info || {}); },
+  syncVol(v) { if (typeof v === "number") liveVol = Math.max(0, Math.min(1, v)); },
   pip(inPip) { if (inPip) $("vOverlay").classList.add("hide"); else showControls(); },
   pocketGuard(covered) {
     if (videoShown) {
