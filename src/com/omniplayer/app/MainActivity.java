@@ -63,8 +63,8 @@ import java.util.concurrent.Executors;
  * (assets/ui/index.html) on top. Supports 80+ formats offline, Picture-in-Picture (PiP),
  * A-B Repeat, True 10-band DSP EQ, and full RTL Arabic / English themes.
  */
-public class MainActivity extends Activity implements PlayerService.Listener {
-    static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_SAVE_LIST = 13, REQ_LOAD_LIST = 14, REQ_SUBS = 15, REQ_PERM = 20;
+public class MainActivity extends Activity implements PlayerService.Listener, SmartSensorManager.Listener {
+    static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_SAVE_LIST = 13, REQ_LOAD_LIST = 14, REQ_SUBS = 15, REQ_VAULT = 16, REQ_PERM = 20;
     static MainActivity activeInstance;
 
     WebView web;
@@ -78,6 +78,10 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     Runnable afterPermission;
     boolean pendingPlayNow = true;
     boolean pickerBusy = false;
+    boolean studioBusy = false;
+    boolean videoMirrored = false;
+    boolean vaultUnlocked = false;
+    SmartSensorManager sensorMgr;
     String zoom = "fit"; // fit | fill | stretch | 16:9 | 4:3
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -146,6 +150,8 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         root.setOnApplyWindowInsetsListener((v, insets) -> { pushInsets(insets); return insets; });
 
         startService(new Intent(this, PlayerService.class));
+        sensorMgr = new SmartSensorManager(this, this);
+        sensorMgr.configure(prefs.getBoolean("flip_pause", false), prefs.getBoolean("pocket_guard", false));
         pendingIntent = getIntent();
         web.loadUrl("file:///android_asset/ui/index.html");
     }
@@ -198,10 +204,32 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     @Override
     protected void onDestroy() {
         if (activeInstance == this) activeInstance = null;
+        if (sensorMgr != null) sensorMgr.release();
         PlayerService s = PlayerService.instance;
         if (s != null && s.listener == this) { s.listener = null; s.setSurfaceView(null); s.setSurface(null); }
         web.destroy();
         super.onDestroy();
+    }
+
+    @Override
+    public void onFlipToPauseTriggered() {
+        main.post(() -> {
+            PlayerService s = PlayerService.instance;
+            if (s != null && s.isPlaying()) {
+                s.pause();
+                js("OP.toast('flip_paused')");
+            }
+        });
+    }
+
+    @Override
+    public void onPocketGuardChanged(boolean covered) {
+        main.post(() -> {
+            PlayerService s = PlayerService.instance;
+            if (s != null && s.isPlaying()) {
+                js("OP.pocketGuard(" + covered + ")");
+            }
+        });
     }
 
     String cur(PlayerService s) { return s.index >= 0 && s.index < s.list.size() ? s.list.get(s.index).kind : ""; }
@@ -290,6 +318,9 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                     .put("fx", s != null ? s.fxJson() : new JSONObject())
                     .put("formats", MediaFormats.catalogJson())
                     .put("deviceDecoders", UniversalEngine.countDeviceDecoders())
+                    .put("hasAccel", sensorMgr != null && sensorMgr.hasAccelerometer())
+                    .put("hasProximity", sensorMgr != null && sensorMgr.hasProximitySensor())
+                    .put("vaultHasPin", VaultManager.hasPin(prefs))
                     .put("sdk", Build.VERSION.SDK_INT);
         } catch (Exception ignored) {}
         return o;
@@ -496,6 +527,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             case REQ_SAVE_LIST: savePlaylist(data.getData()); break;
             case REQ_LOAD_LIST: loadPlaylist(data.getData()); break;
             case REQ_SUBS: loadSubs(data.getData()); break;
+            case REQ_VAULT: importToVault(data.getData()); break;
         }
     }
 
@@ -706,6 +738,81 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         js("OP.mediaInfo(" + baseInfo + ")");
     }
 
+    // ---- Phase 2: Video Studio (Snapshots & Lossless A-B Clip Exporter) -----
+
+    void captureCurrentSnapshot() {
+        if (studioBusy) return;
+        PlayerService s = PlayerService.instance;
+        if (s == null || s.index < 0 || s.index >= s.list.size()) return;
+        final PlayerService.Item cur = s.list.get(s.index);
+        final long posMs = s.position();
+        studioBusy = true;
+        io.execute(() -> {
+            try {
+                String savedPath = VideoStudio.captureSnapshot(this, cur.uri, cur.title, posMs);
+                js("OP.toast(" + JSONObject.quote("snapshot_saved|" + savedPath) + ")");
+            } catch (Exception e) {
+                Log.w(PlayerService.TAG, "snapshot", e);
+                js("OP.toast('snapshot_failed')");
+            } finally {
+                studioBusy = false;
+            }
+        });
+    }
+
+    void exportCurrentAbClip() {
+        if (studioBusy) return;
+        PlayerService s = PlayerService.instance;
+        if (s == null || s.index < 0 || s.index >= s.list.size()) return;
+        if (!VideoStudio.validateClipRange(s.loopA, s.loopB, s.duration())) {
+            js("OP.toast('ab_required')");
+            return;
+        }
+        final PlayerService.Item cur = s.list.get(s.index);
+        final long startMs = s.loopA;
+        final long endMs = s.loopB;
+        studioBusy = true;
+        js("OP.toast('clip_exporting')");
+        io.execute(() -> {
+            try {
+                String savedPath = VideoStudio.exportAbClip(this, cur.uri, cur.title, cur.kind, startMs, endMs);
+                js("OP.toast(" + JSONObject.quote("clip_saved|" + savedPath) + ")");
+            } catch (Exception e) {
+                Log.w(PlayerService.TAG, "exportClip", e);
+                js("OP.toast('clip_failed')");
+            } finally {
+                studioBusy = false;
+            }
+        });
+    }
+
+    void toggleMirrorVideo() {
+        videoMirrored = !videoMirrored;
+        video.setScaleX(videoMirrored ? -1f : 1f);
+        js("OP.toast(" + JSONObject.quote(videoMirrored ? "mirror_on" : "mirror_off") + ")");
+    }
+
+    // ---- Phase 4: Pharaonic Secret Media Vault ------------------------------
+
+    void importToVault(Uri u) {
+        if (u == null || !vaultUnlocked) return;
+        io.execute(() -> {
+            try (InputStream in = getContentResolver().openInputStream(u)) {
+                if (in == null) throw new Exception("no stream");
+                String name = displayName(u);
+                String kind = MediaFormats.detectKind(getContentResolver(), u, name);
+                if (kind == null) kind = "video";
+                VaultManager.importStreamToVault(VaultManager.getVaultDir(this), in, name, kind);
+                JSONArray items = VaultManager.listItems(VaultManager.getVaultDir(this));
+                js("OP.vaultData(" + items + ",true)");
+                js("OP.toast('vault_imported')");
+            } catch (Exception e) {
+                Log.w(PlayerService.TAG, "vaultImport", e);
+                js("OP.toast('vault_failed')");
+            }
+        });
+    }
+
     void openLink(String url) {
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
     }
@@ -802,8 +909,44 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                     double[] bands = new double[10];
                     for (int k = 0; b != null && k < 10 && k < b.length(); k++) bands[k] = b.optDouble(k, 0);
                     s.setFx(o.optBoolean("eq"), o.optDouble("pre", 0), bands, o.optBoolean("norm"), o.optInt("amp", 100));
+                    if (o.has("vocal") || o.has("spatial") || o.has("silenceSkip")) {
+                        s.setFuturisticDsp(o.optString("vocal", "off"), o.optString("spatial", "off"), o.optBoolean("silenceSkip", false));
+                    }
                     break;
                 }
+                case "dspExtras": {
+                    if (s != null) {
+                        s.setFuturisticDsp(o.optString("vocal", "off"), o.optString("spatial", "off"), o.optBoolean("silenceSkip", false));
+                    }
+                    break;
+                }
+                case "snapshot": captureCurrentSnapshot(); break;
+                case "exportClip": exportCurrentAbClip(); break;
+                case "mirror": toggleMirrorVideo(); break;
+                case "vaultOpen": {
+                    String pin = o.optString("pin", "").trim();
+                    if (!VaultManager.hasPin(prefs)) {
+                        if (pin.length() < 4) { js("OP.toast('vault_pin_short')"); break; }
+                        VaultManager.setPin(prefs, pin);
+                        vaultUnlocked = true;
+                    } else {
+                        if (!VaultManager.verifyPin(prefs, pin)) { js("OP.toast('vault_wrong_pin')"); break; }
+                        vaultUnlocked = true;
+                    }
+                    js("OP.vaultData(" + VaultManager.listItems(VaultManager.getVaultDir(this)) + ",true)");
+                    break;
+                }
+                case "vaultImport":
+                    if (vaultUnlocked) {
+                        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_VAULT);
+                    }
+                    break;
+                case "vaultDelete":
+                    if (vaultUnlocked) {
+                        VaultManager.deleteFromVault(VaultManager.getVaultDir(this), o.optString("id"));
+                        js("OP.vaultData(" + VaultManager.listItems(VaultManager.getVaultDir(this)) + ",true)");
+                    }
+                    break;
                 case "openFiles": pendingPlayNow = !o.optBoolean("append"); pickFiles(); break;
                 case "openFolder": pendingPlayNow = !o.optBoolean("append"); pickFolder(); break;
                 case "library": library(o.optString("kind", "audio")); break;
@@ -827,7 +970,10 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                         e.putBoolean("bgvideo", up.optBoolean("bgVideo", true));
                         e.putBoolean("resume", up.optBoolean("resume", true));
                         e.putBoolean("rewind5s", up.optBoolean("rewind5s", true));
+                        e.putBoolean("flip_pause", up.optBoolean("flipPause", false));
+                        e.putBoolean("pocket_guard", up.optBoolean("pocketGuard", false));
                         if (s != null) s.rewind5s = up.optBoolean("rewind5s", true);
+                        if (sensorMgr != null) sensorMgr.configure(up.optBoolean("flipPause", false), up.optBoolean("pocketGuard", false));
                     }
                     e.apply();
                     break;

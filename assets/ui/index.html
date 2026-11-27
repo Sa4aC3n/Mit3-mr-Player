@@ -271,6 +271,8 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
 .popup-body ul { margin: 4px 0 10px; padding-inline-start: 20px; color: var(--text); }
 .popup-body li { margin-bottom: 5px; }
 .popup-body li::marker { color: var(--accent); }
+.viz-bar { display: flex; justify-content: center; align-items: flex-end; gap: 4px; height: 22px; margin: 4px auto 0; direction: ltr; }
+.viz-bar i { width: 4px; border-radius: 3px; background: linear-gradient(180deg, var(--accent), var(--match)); transition: height .14s ease-out; height: 4px; opacity: .88; }
 </style>
 </head>
 <body>
@@ -313,6 +315,7 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
         <div class="meta">
           <div class="t" id="pTitle" dir="auto"></div>
           <div class="s" id="pSub"></div>
+          <div class="viz-bar" id="pharaohViz"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
           <div class="badges" id="pBadges"></div>
         </div>
         <div class="seek"><span id="pPos">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0"><span id="pDur" title="Tap to toggle remaining time">0:00</span></div>
@@ -336,6 +339,7 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
         <div class="vo-top">
           <button class="icon-btn" data-act="exitVideo" aria-label="Back"><svg viewBox="0 0 24 24" class="flip"><path d="M15 18l-6-6 6-6"/></svg></button>
           <div class="t" id="voTitle" dir="auto"></div>
+          <button class="icon-btn" data-act="snapshot" aria-label="Snapshot"><svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
           <button class="icon-btn" data-act="decoder" id="bDecVideo" aria-label="Decoder"><span id="decBadge" style="font-size:11px;font-weight:800;border:1.5px solid currentColor;border-radius:7px;padding:2px 5px">HW+</span></button>
           <button class="icon-btn" data-act="pip" aria-label="PiP"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="7" rx="1" fill="currentColor"/></svg></button>
           <button class="icon-btn" data-act="subs" aria-label="Subtitles"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M7 14h4M14 14h3M7 10h10"/></svg></button>
@@ -443,6 +447,8 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
     <div class="opt"><div class="l"><span data-t="Keep playing video sound in the background"></span><small data-t="When you leave the app during a video."></small></div><button class="sw on" id="optBgVideo"></button></div>
     <div class="opt"><div class="l"><span data-t="Resume where I stopped"></span><small data-t="Opens the last song paused at the same moment."></small></div><button class="sw on" id="optResume"></button></div>
     <div class="opt"><div class="l"><span data-t="Rewind 5 seconds on resume"></span><small data-t="Rewinds 5s when reopening a paused video so you remember the scene."></small></div><button class="sw on" id="optRewind5s"></button></div>
+    <div class="opt" id="rowFlipPause"><div class="l"><span data-t="Flip phone face-down to pause"></span><small data-t="Pauses playback automatically when you flip the phone face-down on a table."></small></div><button class="sw" id="optFlipPause"></button></div>
+    <div class="opt" id="rowPocketGuard"><div class="l"><span data-t="Pocket Guard touch lock"></span><small data-t="Locks touch screen automatically when proximity sensor is covered in pocket."></small></div><button class="sw" id="optPocketGuard"></button></div>
     <div class="opt"><div class="l"><span data-t="Double-tap to skip"></span><small data-t="Double-tap the sides of a video to jump back or forward."></small></div>
       <select id="optSkip"><option value="5">5 s</option><option value="10">10 s</option><option value="15">15 s</option><option value="30">30 s</option></select></div>
     <div class="opt"><div class="l" data-t="Subtitle size"></div>
@@ -469,8 +475,9 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
       </div>
     </div>
 
-    <!-- Bottom menu items including Engine Formats, Terms of Use, Privacy Policy, and Quit -->
+    <!-- Bottom menu items including Secret Vault, Engine Formats, Terms of Use, Privacy Policy, and Quit -->
     <div class="menu-list" style="margin-top:6px">
+      <button data-act="openVault"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span data-t="Pharaonic Secret Vault"></span></button>
       <button data-act="formatsSheet"><svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg><span data-t="Engine & Supported Formats"></span></button>
       <button data-act="termsPopup"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span data-t="Terms of Use"></span></button>
       <button data-act="privacyPopup"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span data-t="Privacy Policy"></span></button>
@@ -495,6 +502,27 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
       <div class="l"><span data-t="Amplifier"></span><small data-t="Makes quiet files louder, up to 500%."></small></div>
       <div class="amp"><input type="range" id="eqAmp" min="100" max="500" step="10" value="100"><b id="eqAmpL">100%</b></div>
       <div class="warn" id="eqAmpW" hidden data-t="High levels can distort the sound and hurt your ears or speakers."></div>
+    </div>
+    <!-- Phase 1 Futuristic Audio DSP Controls -->
+    <div class="opt">
+      <div class="l" data-t="Vocal & Karaoke Mode"></div>
+      <select id="eqVocal">
+        <option value="off" data-t="Off"></option>
+        <option value="karaoke" data-t="Karaoke (Music Only)"></option>
+        <option value="voice" data-t="Voice Focus"></option>
+      </select>
+    </div>
+    <div class="opt">
+      <div class="l" data-t="3D Spatial & Acoustics"></div>
+      <select id="eqSpatial">
+        <option value="off" data-t="Off"></option>
+        <option value="8d" data-t="8D Spatial Audio"></option>
+        <option value="temple" data-t="Pharaonic Temple"></option>
+      </select>
+    </div>
+    <div class="opt">
+      <div class="l"><span data-t="Smart Silence Skipper"></span><small id="silenceSub" data-t="Speeds up silent gaps in lectures & audio automatically."></small></div>
+      <button class="sw" id="eqSilence"></button>
     </div>
     <p class="note" id="eqNote"></p>
   </div>
@@ -581,7 +609,8 @@ function renderThemes() {
 }
 
 /* ---------- preferences ---------- */
-let P = { bgVideo: true, resume: true, rewind5s: true, skip: 10, subSize: 20, userPresets: {}, sort: "added", showRemaining: true };
+let P = { bgVideo: true, resume: true, rewind5s: true, flipPause: false, pocketGuard: false, skip: 10, subSize: 20, userPresets: {}, sort: "added", showRemaining: true };
+let HAS_ACCEL = true, HAS_PROX = true, VAULT_HAS_PIN = false;
 let FORMAT_CATALOG = {
   video: ["3g2","3gp","asf","avi","divx","dv","evo","f4v","flv","ifo","m2ts","m2v","m4v","mk3d","mkv","mov","mp4","mpe","mpeg","mpg","mts","mxf","nsv","ogm","ogv","qt","rm","rmvb","tp","trp","ts","vob","webm","wmv","wtv","y4m"],
   audio: ["3ga","aac","ac3","aif","aiff","alac","amr","ape","au","awb","caf","dff","dsf","dts","dtshd","eac3","flac","m4a","m4b","mid","midi","mka","mp2","mp3","mpa","mpc","oga","ogg","opus","pcm","ra","spx","tak","truehd","tta","wav","weba","wma","wv"],
@@ -595,6 +624,10 @@ function syncPrefsUI() {
   $("optBgVideo").classList.toggle("on", !!P.bgVideo);
   $("optResume").classList.toggle("on", P.resume !== false);
   $("optRewind5s").classList.toggle("on", P.rewind5s !== false);
+  $("optFlipPause").classList.toggle("on", !!P.flipPause);
+  $("optPocketGuard").classList.toggle("on", !!P.pocketGuard);
+  $("rowFlipPause").hidden = !HAS_ACCEL;
+  $("rowPocketGuard").hidden = !HAS_PROX;
   $("optSkip").value = String(P.skip || 10);
   $("optSubSize").value = String(P.subSize || 20);
   $("libSort").value = P.sort || "added";
@@ -633,11 +666,25 @@ function renderState() {
     const dm = (S.decoderMode || "auto").toUpperCase();
     bHtml.push(`<span class="badge hw">${dm === "AUTO" ? "HW+ / FFmpeg" : dm}</span>`);
     if (FX.eq || FX.norm || FX.amp > 100) bHtml.push(`<span class="badge">10-Band DSP</span>`);
+    if (FX.vocal && FX.vocal !== "off") bHtml.push(`<span class="badge">${esc(FX.vocal.toUpperCase())}</span>`);
+    if (FX.spatial && FX.spatial !== "off") bHtml.push(`<span class="badge">${esc(FX.spatial.toUpperCase())}</span>`);
+    if (FX.silenceSkip) bHtml.push(`<span class="badge">Skip Silence${S.savedSilenceSec > 0 ? " (-" + S.savedSilenceSec + "s)" : ""}</span>`);
     if (S.loopA >= 0) {
       bHtml.push(`<span class="badge ab">A-B: ${fmt(S.loopA)}${S.loopB > S.loopA ? " → " + fmt(S.loopB) : " → …"}</span>`);
     }
   }
   $("pBadges").innerHTML = bHtml.join("");
+
+  // Live Pharaonic 8-Bar Holographic Visualizer
+  const vizEl = $("pharaohViz");
+  if (vizEl) {
+    const bars = vizEl.querySelectorAll("i");
+    const vArr = (S.playing && Array.isArray(S.viz) && S.viz.length === 8) ? S.viz : [4, 4, 4, 4, 4, 4, 4, 4];
+    bars.forEach((bar, idx) => {
+      const pct = Math.max(4, Math.min(100, vArr[idx] || 4));
+      bar.style.height = Math.round(4 + (pct / 100) * 18) + "px";
+    });
+  }
 
   // A-B Loop buttons
   const abActive = S.loopA >= 0;
@@ -985,7 +1032,7 @@ const PRESETS = [
   ["Movie / Dialogue", [2, 1, 0, 0, 2, 3, 3, 1, 0, 0]], ["Live", [-3, 0, 2, 3, 3, 3, 2, 1, 1, 1]], ["Headphones", [4, 3, 1, 0, -1, 0, 1, 2, 3, 3]],
   ["Phone Speaker", [-3, -1, 1, 2, 3, 2, 2, 2, 3, 2]],
 ];
-let FX = { eq: false, pre: 0, bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], norm: false, amp: 100, preset: "Flat", true10Band: true };
+let FX = { eq: false, pre: 0, bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], norm: false, amp: 100, vocal: "off", spatial: "off", silenceSkip: false, savedSilenceSec: 0, preset: "Flat", true10Band: true };
 function buildEq() {
   const mk = (cls, label, val, k) => `<div class="band ${cls}"><output id="eqo${k}">${fmtDb(val)}</output><div class="vs"><input type="range" min="-12" max="12" step="0.5" value="${val}" data-band="${k}"></div><label>${label}</label></div>`;
   $("eqBands").innerHTML = mk("pre", T("Pre"), FX.pre, "p") + FX.bands.map((v, k) => mk("", FREQ[k], v, k)).join("");
@@ -1004,9 +1051,16 @@ function fillPresets() {
 }
 function syncEq() {
   $("eqOn").classList.toggle("on", FX.eq); $("eqNorm").classList.toggle("on", FX.norm);
+  $("eqSilence").classList.toggle("on", !!FX.silenceSkip);
+  $("eqVocal").value = FX.vocal || "off";
+  $("eqSpatial").value = FX.spatial || "off";
   $("eqBands").classList.toggle("off", !FX.eq);
   $("eqAmp").value = FX.amp; paintRange($("eqAmp")); $("eqAmpL").textContent = FX.amp + "%"; $("eqAmpW").hidden = FX.amp < 300;
-  $("bEqTop").classList.toggle("on", FX.eq || FX.norm || FX.amp > 100);
+  $("bEqTop").classList.toggle("on", FX.eq || FX.norm || FX.amp > 100 || (FX.vocal && FX.vocal !== "off") || (FX.spatial && FX.spatial !== "off") || FX.silenceSkip);
+  const savedSec = S.savedSilenceSec || FX.savedSilenceSec || 0;
+  $("silenceSub").textContent = savedSec > 0
+    ? Tf("Saved %d sec of silence", savedSec)
+    : T("Speeds up silent gaps in lectures & audio automatically.");
   buildEq(); fillPresets();
   $("eqNote").textContent = (FX.true10Band || !FX.deviceBands || FX.deviceBands >= 10)
     ? T("True 10-Band DSP Equalizer Active (31 Hz – 16 kHz)")
@@ -1016,7 +1070,7 @@ let fxTimer = 0;
 function pushFx() {
   clearTimeout(fxTimer);
   fxTimer = setTimeout(() => {
-    send({ a: "fx", eq: FX.eq, pre: FX.pre, bands: FX.bands, norm: FX.norm, amp: FX.amp });
+    send({ a: "fx", eq: FX.eq, pre: FX.pre, bands: FX.bands, norm: FX.norm, amp: FX.amp, vocal: FX.vocal, spatial: FX.spatial, silenceSkip: FX.silenceSkip });
     P.fxPreset = FX.preset; savePrefs(); renderState();
   }, 70);
 }
@@ -1038,6 +1092,9 @@ $("eqPreset").addEventListener("change", () => {
 });
 $("eqOn").addEventListener("click", () => { FX.eq = !FX.eq; syncEq(); pushFx(); });
 $("eqNorm").addEventListener("click", () => { FX.norm = !FX.norm; syncEq(); pushFx(); });
+$("eqVocal").addEventListener("change", () => { FX.vocal = $("eqVocal").value; syncEq(); pushFx(); });
+$("eqSpatial").addEventListener("change", () => { FX.spatial = $("eqSpatial").value; syncEq(); pushFx(); });
+$("eqSilence").addEventListener("click", () => { FX.silenceSkip = !FX.silenceSkip; syncEq(); pushFx(); });
 $("eqAmp").addEventListener("input", () => { FX.amp = +$("eqAmp").value; paintRange($("eqAmp")); $("eqAmpL").textContent = FX.amp + "%"; $("eqAmpW").hidden = FX.amp < 300; $("bEqTop").classList.toggle("on", FX.eq || FX.norm || FX.amp > 100); pushFx(); });
 $("eqSave").addEventListener("click", () => ask(T("Name this preset"), "", (name) => {
   name = name.trim().slice(0, 40); if (!name) return;
@@ -1159,6 +1216,9 @@ function subsSheet() {
 
 function videoMenu() {
   pick(T("Video"), [
+    { t: T("Capture Video Snapshot"), ic: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>', f: () => send({ a: "snapshot" }) },
+    { t: T("Export A-B Clip"), ic: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/>', f: () => send({ a: "exportClip" }) },
+    { t: T("Mirror Flip Video"), ic: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>', f: () => send({ a: "mirror" }) },
     { t: T("Playback speed"), ic: '<path d="M12 14l4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/>', f: speedSheet },
     { t: T("A-B Repeat"), ic: '<path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>', f: () => ACTS.abLoop() },
     { t: T("Floating Window (PiP)"), ic: '<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="7" rx="1"/>', f: () => send({ a: "pip" }) },
@@ -1270,6 +1330,41 @@ function showPrivacyPopup() {
   }
 }
 
+let vaultItems = [];
+function openVaultPrompt() {
+  sheet(null);
+  ask(T(VAULT_HAS_PIN ? "Enter 4-digit Vault PIN" : "Create a 4-digit PIN for your Secret Vault"), "", (pin) => {
+    pin = (pin || "").trim();
+    if (pin.length < 4) { toast(T("PIN must be at least 4 characters.")); return; }
+    send({ a: "vaultOpen", pin });
+  });
+}
+function renderVaultSheet() {
+  const rows = vaultItems.length
+    ? vaultItems.map((it, k) => `<div class="item" data-vplay="${k}"><div class="th ${it.kind === "video" ? "v" : ""}"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div><div class="it-b"><div class="it-t" dir="auto">${esc(it.title)}</div><div class="it-s"><span class="it-tag">${esc(it.badge || "VAULT")}</span><span>${(it.size / 1048576).toFixed(1)} MB</span></div></div><button class="icon-btn" data-vdel="${esc(it.id)}" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M3 6h18M19 6l-1 14H6L5 6"/></svg></button></div>`).join("")
+    : `<div class="empty" style="padding:28px 10px"><span>${esc(T("Vault is empty. Tap Hide file to add private media."))}</span></div>`;
+  pick(T("Pharaonic Secret Vault"), null, `
+    <button class="btn primary" style="width:100%;margin-bottom:10px" id="btnVaultImport"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>${esc(T("Hide file in Vault"))}</span></button>
+    <div id="vaultRows">${rows}</div>
+  `);
+  const imp = $("btnVaultImport");
+  if (imp) imp.onclick = () => send({ a: "vaultImport" });
+  const box = $("vaultRows");
+  if (box) {
+    box.onclick = (e) => {
+      const del = e.target.closest("[data-vdel]");
+      if (del) { send({ a: "vaultDelete", id: del.dataset.vdel }); return; }
+      const pl = e.target.closest("[data-vplay]");
+      if (pl) {
+        const idx = +pl.dataset.vplay;
+        send({ a: "playList", list: vaultItems.map((x) => ({ uri: x.uri, title: x.title, kind: x.kind })), start: idx });
+        sheet(null);
+        showTab("vPlayer");
+      }
+    };
+  }
+}
+
 /* ---------- actions ---------- */
 const ACTS = {
   toggle: () => send({ a: "toggle" }), next: () => send({ a: "next" }), prev: () => send({ a: "prev" }),
@@ -1289,6 +1384,10 @@ const ACTS = {
   rateApp: () => send({ a: "rateApp" }),
   termsPopup: () => showTermsPopup(),
   privacyPopup: () => showPrivacyPopup(),
+  openVault: () => openVaultPrompt(),
+  snapshot: () => send({ a: "snapshot" }),
+  exportClip: () => send({ a: "exportClip" }),
+  mirror: () => send({ a: "mirror" }),
   mediaInfo: () => send({ a: "mediaInfo" }),
   pip: () => send({ a: "pip" }),
   abLoop: () => {
@@ -1335,8 +1434,8 @@ $("bShuffle").addEventListener("click", () => ACTS.shuffle());
 $("bRepeat").addEventListener("click", () => { const r = { off: "all", all: "one", one: "off" }[S.repeat] || "off"; send({ a: "repeat", v: r }); toast(T({ off: "Repeat off", all: "Repeat all", one: "Repeat this one" }[r])); });
 $("optLang").addEventListener("change", () => { lang = $("optLang").value; send({ a: "pref", lang }); applyLang(); });
 $("optDecoder").addEventListener("change", () => { const v = $("optDecoder").value; send({ a: "decoder", v }); toast(Tf("Decoder switched to %s", v.toUpperCase())); });
-for (const [id, k] of [["optBgVideo", "bgVideo"], ["optResume", "resume"], ["optRewind5s", "rewind5s"]])
-  $(id).addEventListener("click", () => { const cur = k === "bgVideo" ? !!P[k] : P[k] !== false; P[k] = !cur; $(id).classList.toggle("on", P[k]); savePrefs(); });
+for (const [id, k] of [["optBgVideo", "bgVideo"], ["optResume", "resume"], ["optRewind5s", "rewind5s"], ["optFlipPause", "flipPause"], ["optPocketGuard", "pocketGuard"]])
+  $(id).addEventListener("click", () => { const cur = (k === "resume" || k === "rewind5s") ? P[k] !== false : !!P[k]; P[k] = !cur; $(id).classList.toggle("on", P[k]); savePrefs(); });
 $("optSkip").addEventListener("change", () => { P.skip = +$("optSkip").value; savePrefs(); });
 $("optSubSize").addEventListener("change", () => { P.subSize = +$("optSubSize").value; savePrefs(); syncPrefsUI(); });
 
@@ -1352,8 +1451,11 @@ window.OP = {
     P = Object.assign(P, b.prefs || {});
     if (b.formats) FORMAT_CATALOG = b.formats;
     if (b.deviceDecoders) DEVICE_DECODERS = b.deviceDecoders;
+    HAS_ACCEL = b.hasAccel !== false;
+    HAS_PROX = b.hasProximity !== false;
+    VAULT_HAS_PIN = !!b.vaultHasPin;
     const f = b.fx || {};
-    FX = { eq: !!f.eq, pre: +f.pre || 0, bands: (f.bands && f.bands.length === 10) ? f.bands.map(Number) : FX.bands, norm: !!f.norm, amp: f.amp || 100, preset: P.fxPreset || "Flat", deviceBands: f.deviceBands || 10, true10Band: f.true10Band !== false };
+    FX = { eq: !!f.eq, pre: +f.pre || 0, bands: (f.bands && f.bands.length === 10) ? f.bands.map(Number) : FX.bands, norm: !!f.norm, amp: f.amp || 100, vocal: f.vocal || "off", spatial: f.spatial || "off", silenceSkip: !!f.silenceSkip, savedSilenceSec: f.savedSilenceSec || 0, preset: P.fxPreset || "Flat", deviceBands: f.deviceBands || 10, true10Band: f.true10Band !== false };
     $("verL").textContent = "v" + (b.version || "1.0.0");
     applyTheme(b.theme || "pharaoh-gold");
     syncPrefsUI(); applyLang(); syncEq();
@@ -1403,6 +1505,18 @@ window.OP = {
   },
   mediaInfo(info) { showMediaInfoModal(info || {}); },
   pip(inPip) { if (inPip) $("vOverlay").classList.add("hide"); else showControls(); },
+  pocketGuard(covered) {
+    if (videoShown) {
+      locked = !!covered;
+      $("vOverlay").classList.toggle("locked", locked);
+      if (covered) toast(T("Pocket Guard: Screen locked"));
+    }
+  },
+  vaultData(items, showNow) {
+    vaultItems = Array.isArray(items) ? items : [];
+    VAULT_HAS_PIN = true;
+    if (showNow) renderVaultSheet();
+  },
   toast(code) {
     const [k, a, b] = String(code).split("|");
     const M = {
@@ -1415,6 +1529,19 @@ window.OP = {
       list_loaded: () => Tf("Loaded %d files.", +a) + (+b ? " " + Tf("%d could not be opened.", +b) : ""),
       subs_failed: () => T("The subtitle file could not be read."),
       pip_unsupported: () => T("Picture-in-Picture is not supported on this device."),
+      snapshot_saved: () => Tf("Snapshot saved: %s", a || ""),
+      snapshot_failed: () => T("Could not capture video frame."),
+      ab_required: () => T("Set A-B loop points first before exporting a clip."),
+      clip_exporting: () => T("Exporting A-B clip…"),
+      clip_saved: () => Tf("Clip saved: %s", a || ""),
+      clip_failed: () => T("Could not export clip from this format."),
+      mirror_on: () => T("Video mirror flip enabled"),
+      mirror_off: () => T("Video mirror flip off"),
+      flip_paused: () => T("Paused by Flip-to-Pause sensor"),
+      vault_pin_short: () => T("PIN must be at least 4 characters."),
+      vault_wrong_pin: () => T("Incorrect Vault PIN."),
+      vault_imported: () => T("File imported to Secret Vault."),
+      vault_failed: () => T("Could not import file to Vault."),
     };
     toast(M[k] ? M[k]() : T(code));
   },

@@ -139,8 +139,10 @@ public class PlayerService extends Service {
     final Handler main = new Handler(Looper.getMainLooper());
     SharedPreferences prefs;
 
-    // 10-band Audio DSP parameters
-    boolean eqOn, normOn;
+    // 10-band Audio DSP parameters + Phase 1 Futuristic Audio DSP
+    boolean eqOn, normOn, silenceSkipOn, silenceBoostActive;
+    String vocalMode = DspAudioProcessor.VOCAL_OFF;
+    String spatialMode = DspAudioProcessor.SPATIAL_OFF;
     double preamp;
     final double[] bands = new double[10];
     int amp = 100;
@@ -880,6 +882,21 @@ public class PlayerService extends Service {
         prefs.edit().putString("fx", fxJson().toString()).apply();
     }
 
+    void setFuturisticDsp(String vocal, String spatial, boolean silenceSkip) {
+        if (vocal != null) this.vocalMode = vocal;
+        if (spatial != null) this.spatialMode = spatial;
+        this.silenceSkipOn = silenceSkip;
+        dspProcessor.setFuturisticDsp(this.vocalMode, this.spatialMode, this.silenceSkipOn);
+        if (!silenceSkip && silenceBoostActive) {
+            silenceBoostActive = false;
+            if (exo != null) {
+                try { exo.setPlaybackParameters(new PlaybackParameters(speed, 1.0f)); } catch (Exception ignored) {}
+            }
+        }
+        prefs.edit().putString("fx", fxJson().toString()).apply();
+        changed();
+    }
+
     JSONObject fxJson() {
         try {
             JSONArray b = new JSONArray();
@@ -890,6 +907,10 @@ public class PlayerService extends Service {
                     .put("bands", b)
                     .put("norm", normOn)
                     .put("amp", amp)
+                    .put("vocal", vocalMode)
+                    .put("spatial", spatialMode)
+                    .put("silenceSkip", silenceSkipOn)
+                    .put("savedSilenceSec", dspProcessor.getSavedSilenceMs() / 1000)
                     .put("deviceBands", 10)
                     .put("true10Band", true)
                     .put("ffmpegFilter", UniversalEngine.buildFfmpegAudioFilter(eqOn, preamp, bands, normOn, amp));
@@ -897,8 +918,9 @@ public class PlayerService extends Service {
     }
 
     void applyFx() {
-        // Real-time update of our 10-Band Biquad & 500% Amplifier PCM AudioProcessor
+        // Real-time update of our 10-Band Biquad & 500% Amplifier & Futuristic PCM AudioProcessor
         dspProcessor.setParameters(eqOn, preamp, bands, normOn, amp);
+        dspProcessor.setFuturisticDsp(vocalMode, spatialMode, silenceSkipOn);
     }
 
     // ---- MediaSession & Notification ----------------------------------------
@@ -985,7 +1007,22 @@ public class PlayerService extends Service {
                 if (loopA >= 0 && loopB > loopA && position() >= loopB) {
                     seek(loopA);
                 }
-                if ((++tickCount % 4) == 0) changed();
+                // Phase 1 Smart Silence Skipper enforcement
+                if (silenceSkipOn && exo != null) {
+                    boolean inSilence = dspProcessor.isCurrentlyInSilence();
+                    if (inSilence && !silenceBoostActive) {
+                        silenceBoostActive = true;
+                        float fastSpeed = Math.max(speed * 2.4f, 2.4f);
+                        try { exo.setPlaybackParameters(new PlaybackParameters(fastSpeed, 1.0f)); } catch (Exception ignored) {}
+                    } else if (!inSilence && silenceBoostActive) {
+                        silenceBoostActive = false;
+                        try { exo.setPlaybackParameters(new PlaybackParameters(speed, 1.0f)); } catch (Exception ignored) {}
+                    }
+                    if (silenceBoostActive) {
+                        dspProcessor.addSavedSilenceMs(240);
+                    }
+                }
+                if ((++tickCount % 3) == 0) changed();
             }
             main.postDelayed(this, 180);
         }
@@ -1002,6 +1039,8 @@ public class PlayerService extends Service {
             boolean hasVideoTrack = (videoW > 0 && videoH > 0)
                     || (cur != null && "video".equals(cur.kind))
                     || (exo != null && exo.getVideoFormat() != null);
+            JSONArray viz = new JSONArray();
+            for (int v : dspProcessor.getVisualizerBands()) viz.put(v);
             o.put("list", a)
                     .put("index", index)
                     .put("playing", isPlaying() || (wantPlay && !prepared && cur != null))
@@ -1021,6 +1060,12 @@ public class PlayerService extends Service {
                     .put("decoderMode", decoderMode)
                     .put("activeVideoDecoder", activeVideoDecoder)
                     .put("activeAudioDecoder", activeAudioDecoder)
+                    .put("vocal", vocalMode)
+                    .put("spatial", spatialMode)
+                    .put("silenceSkip", silenceSkipOn)
+                    .put("silenceBoost", silenceBoostActive)
+                    .put("savedSilenceSec", dspProcessor.getSavedSilenceMs() / 1000)
+                    .put("viz", viz)
                     .put("sleep", sleepAt > 0 ? (sleepAt - System.currentTimeMillis()) / 1000 : 0)
                     .put("tracks", audioTracks())
                     .put("subTracks", subtitleTracks());
@@ -1058,6 +1103,9 @@ public class PlayerService extends Service {
             preamp = fx.optDouble("pre", 0);
             normOn = fx.optBoolean("norm");
             amp = fx.optInt("amp", 100);
+            vocalMode = fx.optString("vocal", DspAudioProcessor.VOCAL_OFF);
+            spatialMode = fx.optString("spatial", DspAudioProcessor.SPATIAL_OFF);
+            silenceSkipOn = fx.optBoolean("silenceSkip", false);
             JSONArray b = fx.optJSONArray("bands");
             if (b != null) for (int i = 0; i < Math.min(10, b.length()); i++) bands[i] = b.optDouble(i, 0);
         } catch (Exception e) { Log.w(TAG, "restore", e); }

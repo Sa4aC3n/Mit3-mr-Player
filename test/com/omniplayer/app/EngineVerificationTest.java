@@ -129,4 +129,199 @@ public class EngineVerificationTest {
         assertTrue(filter.contains("volume@amp=volume=2.00"));
         assertTrue(filter.contains("alimiter"));
     }
+
+    @Test
+    public void testPhase1VocalRemoverKaraokeAndVoiceFocus() throws Exception {
+        DspAudioProcessor dsp = new DspAudioProcessor();
+        AudioProcessor.AudioFormat fmt = new AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT);
+        dsp.configure(fmt);
+
+        // 1. Test Karaoke mode: pure center-panned 1000 Hz vocal (L == R) should be cancelled (>90% reduction)
+        dsp.setFuturisticDsp(DspAudioProcessor.VOCAL_KARAOKE, DspAudioProcessor.SPATIAL_OFF, false);
+        int frames = 512;
+        ByteBuffer centerVocal = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder());
+        long inEnergy = 0;
+        for (int i = 0; i < frames; i++) {
+            short v = (short) (12000.0 * Math.sin(2.0 * Math.PI * 1000.0 * i / 48000.0));
+            centerVocal.putShort(v); // L
+            centerVocal.putShort(v); // R (identical center vocal)
+            inEnergy += (long) v * v * 2;
+        }
+        centerVocal.flip();
+        dsp.queueInput(centerVocal);
+        ByteBuffer outKaraoke = dsp.getOutput();
+        long outEnergy = 0;
+        while (outKaraoke.remaining() >= 2) {
+            long s = outKaraoke.getShort();
+            outEnergy += s * s;
+        }
+        assertTrue("Karaoke mode must cancel >85% of 1kHz center vocal energy", outEnergy < inEnergy * 0.15);
+
+        // 2. Test Voice Focus mode: out-of-phase side noise (L == -R) should be heavily attenuated
+        dsp.setFuturisticDsp(DspAudioProcessor.VOCAL_VOICE, DspAudioProcessor.SPATIAL_OFF, false);
+        ByteBuffer sideNoise = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder());
+        long sideInEnergy = 0;
+        for (int i = 0; i < frames; i++) {
+            short v = (short) (10000.0 * Math.sin(2.0 * Math.PI * 1200.0 * i / 48000.0));
+            sideNoise.putShort(v);
+            sideNoise.putShort((short) -v);
+            sideInEnergy += (long) v * v * 2;
+        }
+        sideNoise.flip();
+        dsp.queueInput(sideNoise);
+        ByteBuffer outVoice = dsp.getOutput();
+        long sideOutEnergy = 0;
+        while (outVoice.remaining() >= 2) {
+            long s = outVoice.getShort();
+            sideOutEnergy += s * s;
+        }
+        assertTrue("Voice Focus mode must attenuate out-of-phase side instruments by >90%", sideOutEnergy < sideInEnergy * 0.10);
+    }
+
+    @Test
+    public void testPhase1Spatial8dAndTempleReverbAndSilenceSkipper() throws Exception {
+        DspAudioProcessor dsp = new DspAudioProcessor();
+        AudioProcessor.AudioFormat fmt = new AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT);
+        dsp.configure(fmt);
+
+        // 1. Test Temple Acoustics Reverb: impulse followed by silence must produce echoing reverb tail
+        dsp.setFuturisticDsp(DspAudioProcessor.VOCAL_OFF, DspAudioProcessor.SPATIAL_TEMPLE, false);
+        int frames = 6000; // 125ms > tap1 (37ms) and tap2 (73ms)
+        ByteBuffer impulse = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < frames; i++) {
+            short v = (i < 200) ? (short) 16000 : (short) 0;
+            impulse.putShort(v);
+            impulse.putShort(v);
+        }
+        impulse.flip();
+        dsp.queueInput(impulse);
+        ByteBuffer revOut = dsp.getOutput();
+        long tailEnergy = 0;
+        for (int i = 0; i < frames; i++) {
+            short l = revOut.getShort();
+            short r = revOut.getShort();
+            if (i > 1700) { // After 35ms, input is 0, so any signal is pure Temple Reverb tail!
+                tailEnergy += (long) l * l + (long) r * r;
+            }
+        }
+        assertTrue("Temple Acoustics reverb must generate non-zero echo tail after impulse", tailEnergy > 1_000_000L);
+
+        // 2. Test Smart Silence Skipper detection
+        dsp.setFuturisticDsp(DspAudioProcessor.VOCAL_OFF, DspAudioProcessor.SPATIAL_OFF, true);
+        int silentFrames = 14000; // ~290ms at 48kHz (> 250ms threshold)
+        ByteBuffer silenceBuf = ByteBuffer.allocateDirect(silentFrames * 4).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < silentFrames * 2; i++) silenceBuf.putShort((short) 5); // ~ -76 dBFS
+        silenceBuf.flip();
+        dsp.queueInput(silenceBuf);
+        assertTrue("Silence Skipper must detect continuous silence > 250ms", dsp.isCurrentlyInSilence());
+
+        // Feed active speech frame and verify immediate recovery from silence state
+        ByteBuffer speechBuf = ByteBuffer.allocateDirect(1024 * 4).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < 1024 * 2; i++) speechBuf.putShort((short) 4000); // ~ -18 dBFS
+        speechBuf.flip();
+        dsp.queueInput(speechBuf);
+        assertFalse("Silence Skipper must exit silence state immediately when speech resumes", dsp.isCurrentlyInSilence());
+        assertTrue("Visualizer bands must respond to active audio", dsp.getVisualizerBands()[4] > 10);
+    }
+
+    @Test
+    public void testPhase2VideoStudioAndLiveVisualizer() throws Exception {
+        // 1. Validate A-B clip range checks and deterministic output file naming
+        assertTrue(VideoStudio.validateClipRange(5000, 18000, 60000));
+        assertFalse("Range shorter than 400ms must be rejected", VideoStudio.validateClipRange(5000, 5200, 60000));
+        assertFalse("Start past duration must be rejected", VideoStudio.validateClipRange(70000, 80000, 60000));
+
+        String snapName = VideoStudio.buildSnapshotFilename("فيلم فرعوني: الأهرامات", 65000);
+        assertTrue(snapName.startsWith("Mit3mr_"));
+        assertTrue(snapName.endsWith("_01m05s.jpg"));
+
+        String clipName = VideoStudio.buildClipFilename("أغنية النيل", 10000, 25000, "audio");
+        assertTrue(clipName.endsWith("_10s-25s.m4a"));
+
+        // 2. Verify Live 8-Bar Pharaonic Visualizer responds distinctly to Bass (80 Hz) vs Treble (6000 Hz)
+        DspAudioProcessor dsp = new DspAudioProcessor();
+        AudioProcessor.AudioFormat fmt = new AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT);
+        dsp.configure(fmt);
+
+        int frames = 1024;
+        ByteBuffer bassWave = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < frames; i++) {
+            short s = (short) (14000.0 * Math.sin(2.0 * Math.PI * 80.0 * i / 48000.0));
+            bassWave.putShort(s);
+            bassWave.putShort(s);
+        }
+        bassWave.flip();
+        dsp.queueInput(bassWave);
+        int[] bassBars = dsp.getVisualizerBands();
+        assertTrue("Low frequency 80Hz signal must energize bass bar[0] > high bar[7]", bassBars[0] > bassBars[7]);
+
+        ByteBuffer trebleWave = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < frames; i++) {
+            short s = (short) (14000.0 * Math.sin(2.0 * Math.PI * 6000.0 * i / 48000.0));
+            trebleWave.putShort(s);
+            trebleWave.putShort(s);
+        }
+        trebleWave.flip();
+        dsp.queueInput(trebleWave);
+        int[] trebleBars = dsp.getVisualizerBands();
+        assertTrue("High frequency 6kHz signal must energize treble bar[6]", trebleBars[6] > 25);
+    }
+
+    @Test
+    public void testPhase3SmartSensorsFlipToPauseAndPocketGuard() {
+        SmartSensorManager sm = new SmartSensorManager(null, null);
+        sm.configure(true, true);
+
+        // 1. Phone starts upright / face-up (z = +9.5 m/s^2)
+        assertFalse(sm.evaluateAccelerometer(0.2f, 0.5f, 9.5f, 1000L));
+        // 2. Phone is tilted in hand (z = -5.0, y = 7.0) -> must NOT false-trigger
+        assertFalse(sm.evaluateAccelerometer(0.5f, 7.0f, -5.0f, 1200L));
+        // 3. Phone is placed flat face-down on table (z = -9.6, x = 0.1, y = 0.2) at t=2000ms
+        assertFalse(sm.evaluateAccelerometer(0.1f, 0.2f, -9.6f, 2000L));
+        // 4. Held flat face-down for 350ms (t=2350ms) -> MUST trigger Flip-to-Pause!
+        assertTrue("Flip-to-Pause must trigger after 350ms flat face-down", sm.evaluateAccelerometer(0.1f, 0.2f, -9.6f, 2350L));
+        // 5. Must not re-trigger while remaining face-down without first picking phone back up
+        assertFalse(sm.evaluateAccelerometer(0.1f, 0.2f, -9.6f, 4000L));
+
+        // 6. Pocket Guard proximity evaluation
+        assertTrue("Proximity 0.0 cm must activate Pocket Guard", sm.evaluateProximity(0.0f, 5.0f));
+        assertFalse("Proximity 5.0 cm must deactivate Pocket Guard", sm.evaluateProximity(5.0f, 5.0f));
+    }
+
+    @Test
+    public void testPhase4PharaonicSecretVaultPinAndFileLifecycle() throws Exception {
+        // 1. Verify salted SHA-256 PIN hashing determinism and security
+        String h1 = VaultManager.hashPin("2580");
+        String h2 = VaultManager.hashPin("2580");
+        String h3 = VaultManager.hashPin("9999");
+        assertEquals(64, h1.length());
+        assertEquals(h1, h2);
+        assertFalse(h1.equals(h3));
+
+        // 2. Verify full file import, verification, listing, and deletion in temporary vault folder
+        java.io.File tempVault = java.nio.file.Files.createTempDirectory("pharaoh_vault_test").toFile();
+        try {
+            byte[] sampleMedia = "FAKE_FLAC_AUDIO_STREAM_PAYLOAD_FOR_VAULT_TEST_1234567890".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            org.json.JSONObject item = VaultManager.importStreamToVault(
+                    tempVault,
+                    new java.io.ByteArrayInputStream(sampleMedia),
+                    "أسرار الأهرامات.flac",
+                    "audio");
+            assertNotNull(item);
+            String id = item.getString("id");
+            assertEquals("FLAC", item.getString("badge"));
+            assertEquals(sampleMedia.length, item.getLong("size"));
+
+            org.json.JSONArray listed = VaultManager.listItems(tempVault);
+            assertEquals(1, listed.length());
+
+            boolean deleted = VaultManager.deleteFromVault(tempVault, id);
+            assertTrue(deleted);
+            assertEquals(0, VaultManager.listItems(tempVault).length());
+        } finally {
+            java.io.File[] files = tempVault.listFiles();
+            if (files != null) for (java.io.File f : files) f.delete();
+            tempVault.delete();
+        }
+    }
 }
