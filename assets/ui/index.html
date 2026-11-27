@@ -245,6 +245,32 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
 .info-card b { font-size: 13.5px; color: var(--accent); direction: ltr; display: inline-block; }
 .ext-box { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 12px; direction: ltr; }
 .ext-box span { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 7px; background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--text); border: 1px solid var(--line); }
+
+/* Settings cards & pop-up modal */
+.set-cards-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 10px; }
+.set-mini-card { display: flex; align-items: center; gap: 10px; padding: 12px 12px; border-radius: 16px; background: var(--glass);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line)); text-align: start; font-weight: 700; font-size: 13.5px;
+  box-shadow: 0 6px 18px rgba(0,0,0,.22); transition: transform .12s, background .15s; }
+.set-mini-card:active { transform: scale(0.96); background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+.set-mini-card .ic-wrap { width: 36px; height: 36px; border-radius: 11px; background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--accent); display: grid; place-items: center; flex: none; }
+.set-mini-card .ic-wrap svg { width: 20px; height: 20px; }
+.set-group-box { margin: 10px 0; padding: 12px; border-radius: 18px; background: color-mix(in srgb, var(--surface) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.set-dev-card { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border-radius: 14px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 22%, var(--surface)), color-mix(in srgb, var(--match) 18%, var(--surface)));
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent); text-align: start; margin-bottom: 10px; transition: transform .12s; }
+.set-dev-card:active { transform: scale(0.98); }
+.set-dev-card .ic-wrap { width: 40px; height: 40px; border-radius: 12px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; flex: none; }
+.set-dev-card .txt { flex: 1; min-width: 0; }
+.set-dev-card .txt b { display: block; font-size: 14px; color: var(--text); }
+.set-dev-card .txt small { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.popup-body { overflow-y: auto; max-height: 64vh; padding-inline-end: 4px; margin-top: 12px; line-height: 1.65; font-size: 13.8px; color: var(--text); }
+.popup-body h4 { margin: 12px 0 4px; color: var(--accent); font-size: 14.5px; display: flex; align-items: center; gap: 6px; }
+.popup-body p { margin: 4px 0 8px; color: var(--muted); }
+.popup-body ul { margin: 4px 0 10px; padding-inline-start: 20px; color: var(--text); }
+.popup-body li { margin-bottom: 5px; }
+.popup-body li::marker { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -393,6 +419,18 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
   <div class="grab"></div>
   <h2><span data-t="Options"></span><span class="sp"></span><small style="color:var(--muted);font-weight:500" id="verL"></small></h2>
   <div class="body">
+    <!-- Top 2 side-by-side cards: About App & Update App -->
+    <div class="set-cards-row">
+      <button class="set-mini-card" data-act="aboutApp">
+        <div class="ic-wrap"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg></div>
+        <span data-t="About the App"></span>
+      </button>
+      <button class="set-mini-card" data-act="updateApp">
+        <div class="ic-wrap"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div>
+        <span data-t="Update App"></span>
+      </button>
+    </div>
+
     <div class="opt"><div class="l" data-t="Language"></div>
       <select id="optLang"><option value="ar">العربية</option><option value="en">English</option></select></div>
     <div class="opt"><div class="l" data-t="Decoder Engine"></div>
@@ -409,8 +447,33 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
       <select id="optSkip"><option value="5">5 s</option><option value="10">10 s</option><option value="15">15 s</option><option value="30">30 s</option></select></div>
     <div class="opt"><div class="l" data-t="Subtitle size"></div>
       <select id="optSubSize"><option value="16" data-t="Small"></option><option value="20" data-t="Medium"></option><option value="26" data-t="Large"></option><option value="32" data-t="Extra large"></option></select></div>
+
+    <!-- Our Apps on Google Play + Container Card with 2 small cards (Share App & Rate App) -->
+    <div class="set-group-box">
+      <button class="set-dev-card" data-act="moreApps">
+        <div class="ic-wrap"><svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor"/></svg></div>
+        <div class="txt">
+          <b data-t="Our Apps on Google Play"></b>
+          <small data-t="Discover all our apps and tools on Google Play Store"></small>
+        </div>
+      </button>
+      <div class="set-cards-row" style="margin:0">
+        <button class="set-mini-card" data-act="shareApp">
+          <div class="ic-wrap"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></div>
+          <span data-t="Share App"></span>
+        </button>
+        <button class="set-mini-card" data-act="rateApp">
+          <div class="ic-wrap"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></div>
+          <span data-t="Rate App"></span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom menu items including Engine Formats, Terms of Use, Privacy Policy, and Quit -->
     <div class="menu-list" style="margin-top:6px">
       <button data-act="formatsSheet"><svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg><span data-t="Engine & Supported Formats"></span></button>
+      <button data-act="termsPopup"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span data-t="Terms of Use"></span></button>
+      <button data-act="privacyPopup"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span data-t="Privacy Policy"></span></button>
       <button data-act="quit"><svg viewBox="0 0 24 24"><path d="M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10"/></svg><span data-t="Stop and close"></span></button>
     </div>
   </div>
@@ -449,6 +512,15 @@ body:not(.video-full) #subs { position: static; margin-top: 4px; font-size: 14px
     <h3 id="askH"></h3>
     <div class="search" style="margin-top:14px"><input id="askIn" maxlength="40"></div>
     <div class="acts"><span class="sp"></span><button class="btn" id="askNo" data-t="Cancel"></button><button class="btn primary" id="askOk" data-t="Save"></button></div>
+  </div>
+</div>
+
+<!-- Pop-up Modal for About the App, Terms of Use, and Privacy Policy -->
+<div class="dlg" id="dPopup" hidden>
+  <div class="box">
+    <h3 id="popTitle" style="display:flex;align-items:center;gap:8px;color:var(--accent)"></h3>
+    <div class="popup-body" id="popBody" dir="auto"></div>
+    <div class="acts"><span class="sp"></span><button class="btn primary" id="popClose" data-t="Close"></button></div>
   </div>
 </div>
 
@@ -1099,6 +1171,105 @@ function videoMenu() {
 }
 let videoSuppressed = "";
 
+function showPopupModal(title, htmlContent) {
+  $("popTitle").innerHTML = `<span>☥</span><span>${esc(title)}</span>`;
+  $("popBody").innerHTML = htmlContent;
+  $("dPopup").hidden = false;
+}
+$("popClose").addEventListener("click", () => { $("dPopup").hidden = true; });
+$("dPopup").addEventListener("click", (e) => { if (e.target === $("dPopup")) $("dPopup").hidden = true; });
+
+function showAboutPopup() {
+  if (lang === "ar") {
+    showPopupModal("عن التطبيق — Mit3'mr Player", `
+      <p><b>Mit3'mr Player (ميت غمر بلاير)</b> هو مشغل وسائط شامل (صوت وفيديو) بتصميم فرعوني ملكي حديث، صُمم ليعمل <b>100% بدون إنترنت</b> ويشغل كافة الصيغ والامتدادات دون الحاجة لأي حزم كودك خارجية.</p>
+      <h4>☥ أبرز المميزات والمكونات:</h4>
+      <ul>
+        <li><b>محرك فك تشفير شامل ومزدوج:</b> يدمج محرك <b>Media3 ExoPlayer</b> مع مكتبات <b>FFmpeg و LibMPV الأصلية</b> لدعم أكثر من <b>89 صيغة</b> فيديو وصوت وترجمة (MKV, MP4, AVI, FLV, RMVB, WMV, TS, M2TS, VOB, FLAC, APE, WAV, AC3, EAC3, DTS, OPUS, DSD وغيرها).</li>
+        <li><b>معادل صوتي احترافي 10 نطاقات DSP:</b> معالج صوت رقمي Biquad حقيقي بـ 10 نطاقات ترددية (31Hz – 16kHz) مع 19 إعدادًا مسبقًا (منها عربي/طرب) وإمكانية حفظ إعداداتك الخاصة.</li>
+        <li><b>مضخم صوت فائق حتى 500%:</b> رفع مستوى صوت الملفات الهادئة حتى +14 dB مع موازن صوت ذكي (Dynaudnorm) ومحدد حماية ناعم لمنع التشويه.</li>
+        <li><b>مزايا تشغيل متقدمة:</b> تكرار مقطع <b>A-B Repeat</b>، نافذة الفيديو العائمة <b>(PiP)</b>، التبديل الفوري بين تسريع العتاد <b>(HW+)</b> والمعالجة البرمجية <b>(SW-FFmpeg)</b>، واستئناف ذكي مع رجوع 5 ثوانٍ.</li>
+        <li><b>دعم كامل للترجمة والكلمات:</b> يدعم مسارات الترجمة المدمجة وملفات <code>.srt, .ass, .ssa, .vtt, .smi, .sub, .lrc</code> مع كشف تلقائي للترميز العربي.</li>
+        <li><b>تصميم فرعوني ملكي:</b> 14 سمة زجاجية مستوحاة من الحضارة المصرية القديمة مع أداء فائق السرعة وبدون أي إعلانات أو تتبع.</li>
+      </ul>
+    `);
+  } else {
+    showPopupModal("About — Mit3'mr Player", `
+      <p><b>Mit3'mr Player</b> is a universal offline audio and video player featuring a Royal Pharaonic Glassmorphic design, engineered to play every format without external codec packs.</p>
+      <h4>☥ Key Features:</h4>
+      <ul>
+        <li><b>Universal Hybrid Engine:</b> Powered by <b>Media3 ExoPlayer + Bundled FFmpeg & LibMPV</b> native decoders supporting <b>89+ formats</b> (MKV, MP4, AVI, FLV, RMVB, WMV, TS, M2TS, FLAC, APE, WAV, AC3, EAC3, DTS, OPUS, DSD, and more).</li>
+        <li><b>True 10-Band Biquad DSP Equalizer:</b> Real-time 10-band graphic equalizer (31Hz – 16kHz) with 19 built-in presets and custom user presets.</li>
+        <li><b>500% Audio Amplifier & Normalizer:</b> Boost quiet media up to 500% (+14 dB) with dynamic RMS loudness normalization and a soft-knee brickwall limiter.</li>
+        <li><b>Advanced Playback Controls:</b> A-B Repeat loop, Picture-in-Picture (PiP), instant <b>HW+ / SW-FFmpeg</b> decoder switching, sleep timer, and smart 5-second rewind on resume.</li>
+        <li><b>Universal Subtitles & Synced Lyrics:</b> Embedded MKV/MP4 subtitle track selection plus external <code>.srt, .ass, .ssa, .vtt, .smi, .sub, .lrc</code> with Arabic charset auto-detection.</li>
+      </ul>
+    `);
+  }
+}
+
+function showTermsPopup() {
+  if (lang === "ar") {
+    showPopupModal("شروط الاستخدام", `
+      <p>مرحبًا بك في تطبيق <b>Mit3'mr Player</b>. باستخدامك لهذا التطبيق، فإنك توافق على الشروط والأحكام التالية:</p>
+      <h4>1. ترخيص الاستخدام</h4>
+      <p>يُمنح المستخدم ترخيصًا مجانيًا لاستخدام التطبيق في تشغيل الملفات الصوتية والمرئية وقوائم التشغيل الخاصة به على أجهزة أندرويد دون أي قيود.</p>
+      <h4>2. ملكية المحتوى ومسؤولية المستخدم</h4>
+      <p>التطبيق هو أداة لتشغيل الوسائط فقط ولا يوفر أو يستضيف أي محتوى إعلامي. المستخدم وحده هو المسؤول عن الملفات التي يقوم بفتحها أو تشغيلها عبر التطبيق ومراعاة حقوق الملكية الفكرية الخاصة بها.</p>
+      <h4>3. سلامة السمع والأجهزة الصوتية</h4>
+      <p>يحتوي التطبيق على مضخم صوت قوي يصل إلى <b>500%</b>. يُنصح بالحذر عند رفع التضخيم لمستويات عالية لتجنب إجهاد الأذن أو تضرر سماعات الهاتف أو سماعات الرأس.</p>
+      <h4>4. التحديثات وإخلاء المسؤولية</h4>
+      <p>يُقدم التطبيق "كما هو" بأعلى معايير الجودة، ويتم توفير التحديثات الدورية عبر متجر Google Play لتحسين الأداء ودعم أحدث أنظمة أندرويد.</p>
+    `);
+  } else {
+    showPopupModal("Terms of Use", `
+      <p>Welcome to <b>Mit3'mr Player</b>. By using this application, you agree to the following terms:</p>
+      <h4>1. License of Use</h4>
+      <p>You are granted a free license to use Mit3'mr Player to play your personal audio, video, subtitle, and playlist files offline on your Android device.</p>
+      <h4>2. User Content Responsibility</h4>
+      <p>Mit3'mr Player is purely a local media player and does not host, bundle, or distribute copyrighted media content. You are solely responsible for the media files you open and play.</p>
+      <h4>3. Audio Amplifier Safety Warning</h4>
+      <p>The app includes a software audio amplifier capable of boosting volume up to <b>500%</b>. Use high amplification levels responsibly to protect your hearing and speakers.</p>
+      <h4>4. Updates & Warranty</h4>
+      <p>The software is provided "as is" with continuous improvements delivered via Google Play Store.</p>
+    `);
+  }
+}
+
+function showPrivacyPopup() {
+  if (lang === "ar") {
+    showPopupModal("سياسة الخصوصية", `
+      <p>نحن في <b>Mit3'mr Player</b> نضع خصوصيتك وأمان بياناتك في المقام الأول. توضح هذه السياسة التزامنا الكامل بحماية خصوصيتك:</p>
+      <h4>1. عمل محلي 100% بدون جمع بيانات</h4>
+      <p>يعمل التطبيق بالكامل على جهازك بدون الحاجة للاتصال بالإنترنت. <b>لا نقوم بجمع أو تخزين أو إرسال أي بيانات شخصية</b> أو سجل مشاهدة أو ملفات وسائط إلى أي خوادم خارجية على الإطلاق.</p>
+      <h4>2. الصلاحيات المطلوبة وسبب استخدامها</h4>
+      <ul>
+        <li><b>صلاحية قراءة الصوت والفيديو (Storage / Media):</b> تُستخدم حصريًا لعرض وتشغيل ملفات الصوت والفيديو الموجودة على هاتفك داخل مكتبة التطبيق.</li>
+        <li><b>خدمة التشغيل في الخلفية والإشعارات:</b> تُستخدم فقط لاستمرار تشغيل الصوت عند الخروج من التطبيق أو قفل الشاشة وإظهار أزرار التحكم في الإشعارات.</li>
+      </ul>
+      <h4>3. عدم وجود إعلانات أو برمجيات تتبع</h4>
+      <p>التطبيق خالٍ تمامًا من أي شبكات إعلانية أو مكتبات تحليلات أو تتبع لسلوك المستخدم.</p>
+      <h4>4. الروابط الخارجية</h4>
+      <p>لا يتم فتح أي رابط خارجي إلا بطلب مباشر منك (مثل الضغط على زر تحديث التطبيق أو تقييمه أو تصفح تطبيقاتنا على متجر Google Play).</p>
+    `);
+  } else {
+    showPopupModal("Privacy Policy", `
+      <p>At <b>Mit3'mr Player</b>, your privacy is sacred. Our privacy commitment is simple and transparent:</p>
+      <h4>1. Zero Data Collection (100% Offline Processing)</h4>
+      <p>Mit3'mr Player operates entirely locally on your device. <b>We do not collect, transmit, store, or share any personal data</b>, playback history, or media files with any external server.</p>
+      <h4>2. Device Permissions</h4>
+      <ul>
+        <li><b>Media & Storage Read Access:</b> Used strictly locally to index and play the songs, videos, and subtitles stored on your device.</li>
+        <li><b>Foreground Media Playback & Notifications:</b> Used solely to keep your audio playing when the screen is off or while multitasking.</li>
+      </ul>
+      <h4>3. No Ads & No Trackers</h4>
+      <p>The app contains zero advertising SDKs, zero analytics trackers, and zero background network activity.</p>
+      <h4>4. External Store Links</h4>
+      <p>External links (such as Google Play Store for app updates, ratings, or developer page) are only opened when you explicitly tap their buttons.</p>
+    `);
+  }
+}
+
 /* ---------- actions ---------- */
 const ACTS = {
   toggle: () => send({ a: "toggle" }), next: () => send({ a: "next" }), prev: () => send({ a: "prev" }),
@@ -1111,6 +1282,13 @@ const ACTS = {
   clear: () => S.list.length && confirmClear(),
   eq: () => { syncEq(); sheet("sEq"); }, speed: speedSheet, sleep: sleepSheet, tracks: tracksSheet, subs: subsSheet, videoMenu,
   formatsSheet: () => { sheet(null); formatsSheet(); },
+  aboutApp: () => showAboutPopup(),
+  updateApp: () => send({ a: "updateApp" }),
+  moreApps: () => send({ a: "moreApps" }),
+  shareApp: () => send({ a: "shareApp" }),
+  rateApp: () => send({ a: "rateApp" }),
+  termsPopup: () => showTermsPopup(),
+  privacyPopup: () => showPrivacyPopup(),
   mediaInfo: () => send({ a: "mediaInfo" }),
   pip: () => send({ a: "pip" }),
   abLoop: () => {
@@ -1242,6 +1420,7 @@ window.OP = {
   },
   permissionDenied() { toast(T("Mit3'mr Player needs permission to see your music and videos. You can still use Open files.")); $("libCount").textContent = ""; $("libList").innerHTML = `<div class="empty"><b>${esc(T("Permission needed"))}</b><span>${esc(T("Allow access to music and videos, or use Open files."))}</span><button class="btn primary" data-act="openFiles">${esc(T("Open files"))}</button></div>`; },
   back() {
+    if (!$("dPopup").hidden) { $("dPopup").hidden = true; return true; }
     if (!$("dAsk").hidden) { $("dAsk").hidden = true; return true; }
     if (openSheet) { sheet(null); return true; }
     if (videoShown) { if (locked) { toast(T("Screen locked: tap the lock to unlock")); return true; } ACTS.exitVideo(); return true; }

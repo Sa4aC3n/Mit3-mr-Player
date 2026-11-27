@@ -710,6 +710,38 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
     }
 
+    void openPlayStoreApp() {
+        String pkg = getPackageName();
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            openLink("https://play.google.com/store/apps/details?id=" + pkg);
+        }
+    }
+
+    void openDeveloperPage() {
+        String devUrl = "https://play.google.com/store/apps/dev?id=6839550047456072292";
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(devUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception ignored) {}
+    }
+
+    void shareApp() {
+        String pkg = getPackageName();
+        boolean isAr = "ar".equals(prefs.getString("lang", "ar"));
+        String text = isAr
+                ? "جرّب تطبيق " + BuildInfo.NAME + " — مشغل الصوت والفيديو الشامل بدون حدود وبدون إنترنت:\nhttps://play.google.com/store/apps/details?id=" + pkg
+                : "Try " + BuildInfo.NAME + " — Universal offline audio & video player for Android:\nhttps://play.google.com/store/apps/details?id=" + pkg;
+        try {
+            Intent sendIntent = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, BuildInfo.NAME)
+                    .putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(sendIntent, BuildInfo.NAME));
+        } catch (Exception ignored) {}
+    }
+
     // ---- JavascriptInterface Bridge -----------------------------------------
 
     final class Bridge {
@@ -823,6 +855,10 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                     break;
                 }
                 case "toast": Toast.makeText(this, o.optString("v"), Toast.LENGTH_SHORT).show(); break;
+                case "updateApp":
+                case "rateApp": openPlayStoreApp(); break;
+                case "moreApps": openDeveloperPage(); break;
+                case "shareApp": shareApp(); break;
                 case "quit": if (s != null) { s.pause(); s.stopFg(true); s.stopSelf(); } finishAndRemoveTask(); break;
                 case "background": moveTaskToBack(true); break;
             }
