@@ -3,10 +3,14 @@ package com.omniplayer.app;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
+import android.app.RecoverableSecurityException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
@@ -16,6 +20,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.media.AudioManager;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -69,8 +74,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * A-B Repeat, True 10-band DSP EQ, and full RTL Arabic / English themes.
  */
 public class MainActivity extends Activity implements PlayerService.Listener, SmartSensorManager.Listener {
-    static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_SAVE_LIST = 13, REQ_LOAD_LIST = 14, REQ_SUBS = 15, REQ_VAULT = 16, REQ_PERM = 20;
+    static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_SAVE_LIST = 13, REQ_LOAD_LIST = 14, REQ_SUBS = 15, REQ_VAULT = 16, REQ_RENAME_WRITE = 17, REQ_PERM = 20;
     static MainActivity activeInstance;
+
+    // Pending Scoped Storage rename state (API 29 RecoverableSecurityException / API 30+ createWriteRequest)
+    Uri pendingRenameMediaUri;
+    String pendingRenameFullName;
+    String pendingRenameOldUri;
+    String pendingRenameKind;
+    int pendingRenameIndex = -1;
 
     WebView web;
     SurfaceView video;
@@ -751,6 +763,15 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         pickerBusy = false;
+        if (req == REQ_RENAME_WRITE) {
+            if (res == RESULT_OK) {
+                completePendingMediaStoreRename();
+            } else {
+                clearPendingRename();
+                js("OP.toast('rename_cancelled')");
+            }
+            return;
+        }
         if (res != RESULT_OK || data == null) return;
         switch (req) {
             case REQ_FILES: {
@@ -979,13 +1000,269 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     }
 
     void inspectCurrentMedia() {
+        inspectItemLocation(-1);
+    }
+
+    void inspectItemLocation(int itemIndex) {
         PlayerService s = PlayerService.instance;
-        if (s == null || s.index < 0 || s.index >= s.list.size()) return;
-        PlayerService.Item cur = s.list.get(s.index);
-        // Query live ExoPlayer formats on main thread, then enrich with MediaExtractor on IO thread
+        if (s == null || s.list.isEmpty()) return;
+        int idx = (itemIndex >= 0 && itemIndex < s.list.size()) ? itemIndex : s.index;
+        if (idx < 0 || idx >= s.list.size()) return;
+        PlayerService.Item cur = s.list.get(idx);
+        boolean isActive = (idx == s.index);
         final JSONObject baseInfo = UniversalEngine.inspectLiveMediaInfo(
-                this, s.exo, cur.uri, cur.title, cur.kind, s.decoderMode, s.activeVideoDecoder, s.activeAudioDecoder);
-        js("OP.mediaInfo(" + baseInfo + ")");
+                this, isActive ? s.exo : null, cur.uri, cur.title, cur.kind, s.decoderMode,
+                isActive ? s.activeVideoDecoder : "", isActive ? s.activeAudioDecoder : "");
+        io.execute(() -> {
+            MediaFileManager.LocationInfo loc = MediaFileManager.resolveLocation(this, cur.uri, cur.title, cur.kind);
+            try {
+                baseInfo.put("itemIndex", idx);
+                baseInfo.put("title", cur.title);
+                baseInfo.put("kind", cur.kind);
+                baseInfo.put("location", loc.toJson());
+                if (!baseInfo.has("fileSize") && loc.sizeBytes > 0) {
+                    baseInfo.put("fileSize", MediaFileManager.formatBytes(loc.sizeBytes));
+                }
+            } catch (Exception ignored) {}
+            js("OP.mediaInfo(" + baseInfo + ")");
+        });
+    }
+
+    void shareMedia(int itemIndex) {
+        PlayerService s = PlayerService.instance;
+        if (s == null || s.list.isEmpty()) { js("OP.toast('media_share_failed')"); return; }
+        int idx = (itemIndex >= 0 && itemIndex < s.list.size()) ? itemIndex : s.index;
+        if (idx < 0 || idx >= s.list.size()) { js("OP.toast('media_share_failed')"); return; }
+        final PlayerService.Item item = s.list.get(idx);
+        io.execute(() -> {
+            try {
+                Uri rawUri = Uri.parse(item.uri);
+                Uri shareUri = rawUri;
+                String name = displayName(rawUri);
+                if ("file".equals(rawUri.getScheme()) && rawUri.getPath() != null) {
+                    File f = new File(rawUri.getPath());
+                    if (!f.exists() || !f.isFile()) throw new Exception("file missing");
+                    shareUri = MediaFileProvider.registerFileForShare(f);
+                    name = f.getName();
+                } else {
+                    // Verify stream is genuinely readable before opening Android share chooser
+                    try (InputStream testIn = getContentResolver().openInputStream(rawUri)) {
+                        if (testIn == null) throw new Exception("unreadable");
+                    }
+                }
+                if (shareUri == null) throw new Exception("no share uri");
+                final Uri finalShareUri = shareUri;
+                final String mime = MediaFileManager.resolveMimeType(this, finalShareUri, name, item.kind);
+                final String title = item.title != null && !item.title.isEmpty() ? item.title : name;
+                main.post(() -> {
+                    try {
+                        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                        sendIntent.setType(mime);
+                        sendIntent.putExtra(Intent.EXTRA_STREAM, finalShareUri);
+                        sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                        sendIntent.setClipData(ClipData.newRawUri(title, finalShareUri));
+                        sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(sendIntent, title));
+                    } catch (Exception e) {
+                        Log.w(PlayerService.TAG, "shareMedia chooser", e);
+                        js("OP.toast('media_share_failed')");
+                    }
+                });
+            } catch (Exception e) {
+                Log.w(PlayerService.TAG, "shareMedia", e);
+                js("OP.toast('media_share_failed')");
+            }
+        });
+    }
+
+    void copyToClipboard(String text) {
+        if (text == null || text.isEmpty()) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("Mit3'mr Player Path", text));
+                js("OP.toast('path_copied')");
+            }
+        } catch (Exception ignored) {}
+    }
+
+    void clearPendingRename() {
+        pendingRenameMediaUri = null;
+        pendingRenameFullName = null;
+        pendingRenameOldUri = null;
+        pendingRenameKind = null;
+        pendingRenameIndex = -1;
+        studioBusy = false;
+    }
+
+    void renameMedia(int itemIndex, String requestedNewName) {
+        if (studioBusy) return;
+        PlayerService s = PlayerService.instance;
+        if (s == null || s.list.isEmpty()) return;
+        int idx = (itemIndex >= 0 && itemIndex < s.list.size()) ? itemIndex : s.index;
+        if (idx < 0 || idx >= s.list.size()) return;
+        final PlayerService.Item item = s.list.get(idx);
+        final String oldUriStr = item.uri;
+        final String kind = item.kind;
+        studioBusy = true;
+
+        io.execute(() -> {
+            try {
+                MediaFileManager.LocationInfo loc = MediaFileManager.resolveLocation(this, oldUriStr, item.title, kind);
+                String newFullName = MediaFileManager.buildSanitizedFilename(loc.fileName, requestedNewName);
+                if (newFullName == null) {
+                    studioBusy = false;
+                    js("OP.toast('rename_invalid')");
+                    return;
+                }
+                if (newFullName.equals(loc.fileName)) {
+                    studioBusy = false;
+                    js("OP.toast(" + JSONObject.quote("rename_saved|" + newFullName) + ")");
+                    return;
+                }
+
+                Uri rawUri = Uri.parse(oldUriStr);
+                // Case 1: Direct local file:// rename on disk
+                if ("file".equals(rawUri.getScheme()) && rawUri.getPath() != null) {
+                    File oldFile = new File(rawUri.getPath());
+                    File renamed = MediaFileManager.renameLocalFile(oldFile, newFullName);
+                    MediaScannerConnection.scanFile(this,
+                            new String[]{oldFile.getAbsolutePath(), renamed.getAbsolutePath()}, null, null);
+                    finishRenameSuccess(idx, oldUriStr, renamed.toURI().toString(), newFullName, kind);
+                    return;
+                }
+
+                // Case 2: MediaStore content:// URI (including SAF files matched in MediaStore)
+                Uri msUri = !loc.mediaStoreUri.isEmpty() ? Uri.parse(loc.mediaStoreUri)
+                        : ("media".equals(rawUri.getAuthority()) ? rawUri : null);
+                if (msUri != null) {
+                    attemptMediaStoreRename(idx, oldUriStr, msUri, newFullName, kind, true);
+                    return;
+                }
+
+                // Case 3: SAF DocumentsContract rename (when file is outside MediaStore)
+                if ("content".equals(rawUri.getScheme()) && DocumentsContract.isDocumentUri(this, rawUri)) {
+                    Uri renamedUri = DocumentsContract.renameDocument(getContentResolver(), rawUri, newFullName);
+                    if (renamedUri == null) throw new Exception("SAF rename returned null");
+                    String verifiedName = displayName(renamedUri);
+                    if (verifiedName == null || verifiedName.isEmpty()) throw new Exception("SAF verify failed");
+                    finishRenameSuccess(idx, oldUriStr, renamedUri.toString(), verifiedName, kind);
+                    return;
+                }
+
+                throw new Exception("Unsupported URI for rename");
+            } catch (Exception e) {
+                Log.w(PlayerService.TAG, "renameMedia", e);
+                clearPendingRename();
+                js("OP.toast('rename_failed')");
+            }
+        });
+    }
+
+    private void attemptMediaStoreRename(int idx, String oldUriStr, Uri msUri, String newFullName, String kind, boolean allowPrompt) {
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, newFullName);
+            cv.put(MediaStore.MediaColumns.TITLE, MediaFormats.stripExt(newFullName));
+            int updated = getContentResolver().update(msUri, cv, null, null);
+            if (updated <= 0) throw new Exception("MediaStore update returned 0 rows");
+            // Verify the renamed DISPLAY_NAME actually persisted on disk/MediaStore
+            String verifiedName = displayName(msUri);
+            if (verifiedName == null || verifiedName.isEmpty()) throw new Exception("Verify failed");
+            finishRenameSuccess(idx, oldUriStr, msUri.toString(), verifiedName, kind);
+        } catch (SecurityException se) {
+            if (!allowPrompt) {
+                clearPendingRename();
+                js("OP.toast('rename_permission_denied')");
+                return;
+            }
+            // Android 11+ (API 30+): request system write approval for this exact file
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    PendingIntent pi = MediaStore.createWriteRequest(
+                            getContentResolver(), java.util.Collections.singletonList(msUri));
+                    pendingRenameMediaUri = msUri;
+                    pendingRenameFullName = newFullName;
+                    pendingRenameOldUri = oldUriStr;
+                    pendingRenameKind = kind;
+                    pendingRenameIndex = idx;
+                    main.post(() -> {
+                        try {
+                            startIntentSenderForResult(pi.getIntentSender(), REQ_RENAME_WRITE, null, 0, 0, 0);
+                        } catch (Exception ex) {
+                            clearPendingRename();
+                            js("OP.toast('rename_failed')");
+                        }
+                    });
+                    return;
+                } catch (Exception ex) {
+                    Log.w(PlayerService.TAG, "createWriteRequest", ex);
+                }
+            }
+            // Android 10 (API 29): RecoverableSecurityException approval dialog
+            if (Build.VERSION.SDK_INT >= 29 && se instanceof RecoverableSecurityException) {
+                RecoverableSecurityException rse = (RecoverableSecurityException) se;
+                pendingRenameMediaUri = msUri;
+                pendingRenameFullName = newFullName;
+                pendingRenameOldUri = oldUriStr;
+                pendingRenameKind = kind;
+                pendingRenameIndex = idx;
+                main.post(() -> {
+                    try {
+                        startIntentSenderForResult(
+                                rse.getUserAction().getActionIntent().getIntentSender(),
+                                REQ_RENAME_WRITE, null, 0, 0, 0);
+                    } catch (Exception ex) {
+                        clearPendingRename();
+                        js("OP.toast('rename_failed')");
+                    }
+                });
+                return;
+            }
+            clearPendingRename();
+            js("OP.toast('rename_permission_denied')");
+        } catch (Exception e) {
+            Log.w(PlayerService.TAG, "attemptMediaStoreRename", e);
+            clearPendingRename();
+            js("OP.toast('rename_failed')");
+        }
+    }
+
+    private void completePendingMediaStoreRename() {
+        final Uri msUri = pendingRenameMediaUri;
+        final String fullName = pendingRenameFullName;
+        final String oldUri = pendingRenameOldUri;
+        final String kind = pendingRenameKind;
+        final int idx = pendingRenameIndex;
+        if (msUri == null || fullName == null) {
+            clearPendingRename();
+            return;
+        }
+        io.execute(() -> attemptMediaStoreRename(idx, oldUri, msUri, fullName, kind, false));
+    }
+
+    private void finishRenameSuccess(int idx, String oldUriStr, String newUriStr, String newFullName, String kind) {
+        final String newTitle = MediaFormats.stripExt(newFullName);
+        main.post(() -> {
+            clearPendingRename();
+            PlayerService s = PlayerService.instance;
+            if (s != null) {
+                for (int k = 0; k < s.list.size(); k++) {
+                    PlayerService.Item it = s.list.get(k);
+                    if (k == idx || it.uri.equals(oldUriStr)) {
+                        it.title = newTitle;
+                        if (newUriStr != null && !newUriStr.isEmpty()) it.uri = newUriStr;
+                        it.badge = MediaFormats.badgeFor(newFullName, it.kind);
+                    }
+                }
+                s.updateSession();
+                s.save();
+                s.changed();
+            }
+            // Refresh library listing so the new filename appears immediately
+            library("video".equals(kind) ? "video" : "audio");
+            js("OP.toast(" + JSONObject.quote("rename_saved|" + newFullName) + ")");
+        });
     }
 
     // ---- Phase 2: Video Studio (Snapshots & Lossless A-B Clip Exporter) -----
@@ -1172,6 +1449,7 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
             case "remove": case "move": case "clear": case "sleep":
             case "track": case "subTrack": case "playList": case "fx":
             case "dspExtras": case "mediaInfo": case "snapshot": case "exportClip":
+            case "shareMedia": case "renameMedia": case "fileLocation":
                 return true;
             default:
                 return false;
@@ -1203,6 +1481,10 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
                 case "decoder": if (s != null) s.setDecoderMode(o.optString("v", "auto")); break;
                 case "pip": enterPip(); break;
                 case "mediaInfo": inspectCurrentMedia(); break;
+                case "fileLocation": inspectItemLocation(o.optInt("i", -1)); break;
+                case "shareMedia": shareMedia(o.optInt("i", -1)); break;
+                case "renameMedia": renameMedia(o.optInt("i", -1), o.optString("name", "")); break;
+                case "copyText": copyToClipboard(o.optString("v", "")); break;
                 case "shuffle": if (s != null) s.shuffle(); break;
                 case "remove": if (s != null) s.remove(o.optInt("i")); break;
                 case "move": if (s != null) s.move(o.optInt("from"), o.optInt("to")); break;

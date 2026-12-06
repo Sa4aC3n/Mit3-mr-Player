@@ -407,6 +407,54 @@ public class EngineVerificationTest {
         assertTrue(MainActivity.needsPlayerService("play"));
         assertTrue(MainActivity.needsPlayerService("playList"));
         assertTrue(MainActivity.needsPlayerService("toggle"));
+        assertTrue(MainActivity.needsPlayerService("shareMedia"));
+        assertTrue(MainActivity.needsPlayerService("renameMedia"));
         assertFalse(MainActivity.needsPlayerService("updateApp"));
+    }
+
+    @Test
+    public void testMediaFileManagerSanitizationLocationDecodingAndLocalRename() throws Exception {
+        // 1. Filename sanitization & automatic extension preservation
+        assertEquals("فيلم الأهرامات.mp4", MediaFileManager.buildSanitizedFilename("old_clip.mp4", "فيلم الأهرامات"));
+        assertEquals("فيلم الأهرامات.mp4", MediaFileManager.buildSanitizedFilename("old_clip.mp4", "فيلم الأهرامات.mp4"));
+        assertEquals("clean name.mkv", MediaFileManager.buildSanitizedFilename("raw.mkv", "clean:/\\*?\"<>|name"));
+        assertEquals(null, MediaFileManager.buildSanitizedFilename("raw.mkv", "   ...  "));
+
+        // 2. ExternalStorage SAF document ID path decoding
+        assertEquals("/storage/emulated/0/Movies/Clips/demo.mp4",
+                MediaFileManager.decodeExternalStorageDocumentId("primary:Movies/Clips/demo.mp4"));
+        assertEquals("/storage/9C33-6BBD/Videos/trip.mkv",
+                MediaFileManager.decodeExternalStorageDocumentId("9C33-6BBD:Videos/trip.mkv"));
+
+        // 3. Real local file rename on disk with overwrite protection & content verification
+        java.io.File tempDir = java.nio.file.Files.createTempDirectory("mit3mr_rename_test").toFile();
+        try {
+            java.io.File orig = new java.io.File(tempDir, "clip_01.mp4");
+            java.nio.file.Files.write(orig.toPath(), "SAMPLE_MP4_BYTES_12345".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.io.File existing = new java.io.File(tempDir, "taken.mp4");
+            java.nio.file.Files.write(existing.toPath(), "OTHER".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+            // Must refuse overwriting an existing file
+            boolean threwOnCollision = false;
+            try {
+                MediaFileManager.renameLocalFile(orig, "taken");
+            } catch (IllegalStateException expected) {
+                threwOnCollision = true;
+            }
+            assertTrue("Rename must refuse overwriting an existing file", threwOnCollision);
+            assertTrue("Original file must stay intact after rejected rename", orig.exists());
+
+            // Must rename cleanly while preserving .mp4 extension and exact bytes
+            java.io.File renamed = MediaFileManager.renameLocalFile(orig, "فيديو ميت غمر الجديد");
+            assertEquals("فيديو ميت غمر الجديد.mp4", renamed.getName());
+            assertTrue(renamed.exists());
+            assertFalse(orig.exists());
+            assertEquals("SAMPLE_MP4_BYTES_12345",
+                    new String(java.nio.file.Files.readAllBytes(renamed.toPath()), java.nio.charset.StandardCharsets.UTF_8));
+        } finally {
+            java.io.File[] files = tempDir.listFiles();
+            if (files != null) for (java.io.File f : files) f.delete();
+            tempDir.delete();
+        }
     }
 }
