@@ -140,6 +140,16 @@ public final class DspAudioProcessor implements AudioProcessor {
         this.inputAudioFormat = inputAudioFormat;
         this.outputAudioFormat = inputAudioFormat;
         this.state = new double[inputAudioFormat.channelCount][10][2];
+        this.outputBuffer = EMPTY_BUFFER;
+        this.inputEnded = false;
+        this.bassLpState = 0.0;
+        this.voiceHpState = 0.0;
+        this.currentlyInSilence = false;
+        this.silentFramesSamples = 0;
+        java.util.Arrays.fill(haasBufferL, 0.0);
+        java.util.Arrays.fill(haasBufferR, 0.0);
+        java.util.Arrays.fill(reverbBufL, 0.0);
+        java.util.Arrays.fill(reverbBufR, 0.0);
         this.coeffsDirty = true;
         return outputAudioFormat;
     }
@@ -188,6 +198,7 @@ public final class DspAudioProcessor implements AudioProcessor {
     public void queueInput(ByteBuffer inputBuffer) {
         int remaining = inputBuffer.remaining();
         if (remaining == 0) return;
+        this.inputEnded = false;
 
         int sr = inputAudioFormat.sampleRate > 0 ? inputAudioFormat.sampleRate : 48000;
         if (coeffsDirty) {
@@ -491,6 +502,12 @@ public final class DspAudioProcessor implements AudioProcessor {
         inputEnded = false;
         bassLpState = 0.0;
         voiceHpState = 0.0;
+        currentlyInSilence = false;
+        silentFramesSamples = 0;
+        java.util.Arrays.fill(haasBufferL, 0.0);
+        java.util.Arrays.fill(haasBufferR, 0.0);
+        java.util.Arrays.fill(reverbBufL, 0.0);
+        java.util.Arrays.fill(reverbBufR, 0.0);
         if (inputAudioFormat != AudioFormat.NOT_SET) {
             state = new double[inputAudioFormat.channelCount][10][2];
         }

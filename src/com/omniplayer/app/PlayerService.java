@@ -22,6 +22,7 @@ import android.media.audiofx.LoudnessEnhancer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -147,8 +148,15 @@ public class PlayerService extends Service {
     final double[] bands = new double[10];
     int amp = 100;
     public static final int[] FREQS = DspAudioProcessor.FREQS;
+    int playGeneration = 0;
+    float currentVolumeGain = 1.0f;
 
-    @Override public IBinder onBind(Intent i) { return null; }
+    public final class LocalBinder extends Binder {
+        PlayerService getService() { return PlayerService.this; }
+    }
+    private final IBinder localBinder = new LocalBinder();
+
+    @Override public IBinder onBind(Intent i) { return localBinder; }
 
     @Override
     public void onCreate() {
@@ -270,7 +278,11 @@ public class PlayerService extends Service {
                     changed();
                     updateSession();
                 } else if (state == Player.STATE_ENDED) {
-                    onDone();
+                    final int endedGen = playGeneration;
+                    // Post asynchronously so ExoPlayer finishes its STATE_ENDED dispatch cleanly before loading the next item
+                    main.post(() -> {
+                        if (endedGen == playGeneration) onDone();
+                    });
                 }
             }
 
@@ -360,6 +372,7 @@ public class PlayerService extends Service {
 
     @Override
     public void onDestroy() {
+        main.removeCallbacksAndMessages(null);
         save();
         if (exo != null) {
             exo.release();
@@ -467,10 +480,12 @@ public class PlayerService extends Service {
 
     void playAtPosition(int i, boolean autoplay, int startPosMs) {
         if (i < 0 || i >= list.size()) return;
+        playGeneration++;
         index = i;
         Item it = list.get(i);
         prepared = false;
         wantPlay = autoplay;
+        silenceBoostActive = false;
         if (startPosMs < 0) {
             boolean isKnownVideo = "video".equals(it.kind);
             videoW = isKnownVideo ? 1280 : 0;
@@ -496,14 +511,12 @@ public class PlayerService extends Service {
             MediaItem mediaItem = new MediaItem.Builder()
                     .setUri(Uri.parse(it.uri))
                     .build();
-            if (startPosMs > 0) {
-                exo.setMediaItem(mediaItem, startPosMs);
-            } else {
-                exo.setMediaItem(mediaItem);
-            }
+            exo.setMediaItem(mediaItem, startPosMs > 0 ? startPosMs : 0L);
             exo.setPlaybackParameters(new PlaybackParameters(speed, 1.0f));
+            exo.setVolume(currentVolumeGain > 0.01f ? currentVolumeGain : 1.0f);
             exo.prepare();
-            if (wantPlay && requestFocus()) {
+            if (wantPlay) {
+                requestFocus();
                 exo.setPlayWhenReady(true);
             } else {
                 exo.setPlayWhenReady(false);
@@ -511,7 +524,8 @@ public class PlayerService extends Service {
         } catch (Exception e) {
             Log.w(TAG, "cannot open " + it.uri, e);
             if (listener != null) listener.onPlayerError(it.title);
-            main.postDelayed(() -> { if (index < list.size() - 1) next(false); }, 400);
+            final int errGen = playGeneration;
+            main.postDelayed(() -> { if (errGen == playGeneration && index < list.size() - 1) next(false); }, 400);
         }
 
         if (startPosMs < 0) {
@@ -544,25 +558,65 @@ public class PlayerService extends Service {
         }
     }
 
+    /**
+     * Pure decision helper for end-of-track transitions:
+     * Returns the next playlist index to play automatically, or -1 if playback should stop at end of queue.
+     */
+    public static int nextIndexOnComplete(int currentIndex, int listSize, String repeatMode, boolean hasAbLoop) {
+        if (listSize <= 0 || currentIndex < 0 || currentIndex >= listSize) return -1;
+        if (hasAbLoop || "one".equals(repeatMode)) return currentIndex;
+        if (currentIndex < listSize - 1) return currentIndex + 1;
+        if ("all".equals(repeatMode)) return 0;
+        return -1;
+    }
+
+    /**
+     * Natural alphanumeric comparator so Episode 2 comes before Episode 10 when scanning a folder.
+     */
+    public static int compareNatural(String a, String b) {
+        if (a == null) a = "";
+        if (b == null) b = "";
+        int ia = 0, ib = 0, la = a.length(), lb = b.length();
+        while (ia < la && ib < lb) {
+            char ca = a.charAt(ia), cb = b.charAt(ib);
+            if (Character.isDigit(ca) && Character.isDigit(cb)) {
+                int sa = ia, sb = ib;
+                while (ia < la && Character.isDigit(a.charAt(ia))) ia++;
+                while (ib < lb && Character.isDigit(b.charAt(ib))) ib++;
+                String na = a.substring(sa, ia).replaceFirst("^0+(?!$)", "");
+                String nb = b.substring(sb, ib).replaceFirst("^0+(?!$)", "");
+                if (na.length() != nb.length()) return Integer.compare(na.length(), nb.length());
+                int cmp = na.compareTo(nb);
+                if (cmp != 0) return cmp;
+            } else {
+                char laC = Character.toLowerCase(ca), lbC = Character.toLowerCase(cb);
+                if (laC != lbC) return Character.compare(laC, lbC);
+                ia++;
+                ib++;
+            }
+        }
+        return Integer.compare(la - ia, lb - ib);
+    }
+
     void onDone() {
         if (loopA >= 0 && loopB > loopA) {
             seek(loopA);
             if (exo != null) exo.setPlayWhenReady(true);
             return;
         }
-        if ("one".equals(repeat)) {
-            seek(0);
-            if (exo != null) exo.setPlayWhenReady(true);
+        int nextIdx = nextIndexOnComplete(index, list.size(), repeat, false);
+        if (nextIdx == index && "one".equals(repeat)) {
+            playAtPosition(index, true, 0);
             return;
         }
-        if (index < list.size() - 1) next(false);
-        else if ("all".equals(repeat) && !list.isEmpty()) play(0);
-        else {
-            wantPlay = false;
-            if (exo != null) exo.setPlayWhenReady(false);
-            updateSession();
-            changed();
+        if (nextIdx >= 0 && nextIdx < list.size()) {
+            play(nextIdx);
+            return;
         }
+        wantPlay = false;
+        if (exo != null) exo.setPlayWhenReady(false);
+        updateSession();
+        changed();
     }
 
     void next(boolean user) {
@@ -580,15 +634,14 @@ public class PlayerService extends Service {
     void toggle() { if (isPlaying()) pause(); else resume(); }
 
     void resume() {
-        if (exo == null || (!prepared && index >= 0)) {
-            if (index >= 0) play(index);
+        if (index < 0 || index >= list.size()) return;
+        if (exo == null || !prepared || exo.getPlaybackState() == Player.STATE_IDLE || exo.getPlaybackState() == Player.STATE_ENDED) {
+            playAtPosition(index, true, 0);
             return;
         }
         wantPlay = true;
-        if (requestFocus()) {
-            if (exo.getPlaybackState() == Player.STATE_ENDED) exo.seekTo(0);
-            exo.setPlayWhenReady(true);
-        }
+        requestFocus();
+        exo.setPlayWhenReady(true);
         updateSession();
         changed();
     }

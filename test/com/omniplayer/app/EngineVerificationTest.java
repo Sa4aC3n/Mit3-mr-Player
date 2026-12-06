@@ -352,4 +352,61 @@ public class EngineVerificationTest {
         // Hardware Binder IPC transitions across 100% swipe must never exceed maxSteps (15)
         assertEquals("Hardware volume Binder IPC calls must be deduplicated to exactly 15 steps", maxSteps, transitions);
     }
+
+    @Test
+    public void testAutoNextFolderQueueAndDspPostEndOfStreamRecovery() throws Exception {
+        // 1. Verify end-of-track auto-next transitions across playlist & repeat modes
+        assertEquals(1, PlayerService.nextIndexOnComplete(0, 5, "off", false));
+        assertEquals(4, PlayerService.nextIndexOnComplete(3, 5, "off", false));
+        assertEquals(-1, PlayerService.nextIndexOnComplete(4, 5, "off", false));
+        assertEquals(0, PlayerService.nextIndexOnComplete(4, 5, "all", false));
+        assertEquals(2, PlayerService.nextIndexOnComplete(2, 5, "one", false));
+        assertEquals(2, PlayerService.nextIndexOnComplete(2, 5, "off", true));
+
+        // 2. Verify natural folder sorting (Episode 2 before Episode 10) & same-folder queue building
+        assertTrue(PlayerService.compareNatural("Episode 2.mkv", "Episode 10.mkv") < 0);
+        java.io.File tempDir = java.nio.file.Files.createTempDirectory("mit3mr_folder_queue_test").toFile();
+        try {
+            java.io.File v10 = new java.io.File(tempDir, "video10.mp4");
+            java.io.File v2 = new java.io.File(tempDir, "video2.mkv");
+            java.io.File v1 = new java.io.File(tempDir, "video1.mp4");
+            java.io.File txt = new java.io.File(tempDir, "notes.txt");
+            v10.createNewFile(); v2.createNewFile(); v1.createNewFile(); txt.createNewFile();
+
+            MainActivity.FolderQueue fq = MainActivity.buildFileFolderQueue(v2, "video");
+            assertEquals("Only the 3 video files must be queued", 3, fq.items.size());
+            assertEquals("video1", fq.items.get(0).title);
+            assertEquals("video2", fq.items.get(1).title);
+            assertEquals("video10", fq.items.get(2).title);
+            assertEquals("Clicked file video2 must be at startIndex 1", 1, fq.startIndex);
+        } finally {
+            java.io.File[] files = tempDir.listFiles();
+            if (files != null) for (java.io.File f : files) f.delete();
+            tempDir.delete();
+        }
+
+        // 3. Verify DspAudioProcessor recovers cleanly after queueEndOfStream() for the next track!
+        DspAudioProcessor dsp = new DspAudioProcessor();
+        AudioProcessor.AudioFormat fmt = new AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT);
+        dsp.configure(fmt);
+        dsp.queueEndOfStream();
+        assertTrue("Processor must report ended after queueEndOfStream", dsp.isEnded());
+
+        // Reconfigure (simulating next track start or replaying after finish)
+        dsp.configure(fmt);
+        assertFalse("Processor MUST NOT stay ended after reconfigure for next track", dsp.isEnded());
+
+        ByteBuffer nextTrackBuf = ByteBuffer.allocateDirect(256 * 4).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < 512; i++) nextTrackBuf.putShort((short) 8000);
+        nextTrackBuf.flip();
+        dsp.queueInput(nextTrackBuf);
+        ByteBuffer out = dsp.getOutput();
+        assertEquals("Next track PCM audio must flow immediately after previous track ended", 256 * 4, out.remaining());
+
+        // 4. Verify MainActivity recognizes playback commands that require PlayerService auto-revival
+        assertTrue(MainActivity.needsPlayerService("play"));
+        assertTrue(MainActivity.needsPlayerService("playList"));
+        assertTrue(MainActivity.needsPlayerService("toggle"));
+        assertFalse(MainActivity.needsPlayerService("updateApp"));
+    }
 }

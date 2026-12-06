@@ -5,8 +5,11 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.ContentUris;
+import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
@@ -17,6 +20,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
@@ -82,6 +86,9 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     final AtomicBoolean brightnessScheduled = new AtomicBoolean(false);
     final AtomicBoolean volumeScheduled = new AtomicBoolean(false);
     boolean pageReady, statePending;
+    boolean serviceBound = false;
+    final List<String> pendingCommands = new ArrayList<>();
+    final List<Runnable> pendingServiceActions = new ArrayList<>();
     Intent pendingIntent;
     Runnable afterPermission;
     boolean pendingPlayNow = true;
@@ -91,6 +98,40 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     boolean vaultUnlocked = false;
     SmartSensorManager sensorMgr;
     String zoom = "fit"; // fit | fill | stretch | 16:9 | 4:3
+
+    final ServiceConnection serviceConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            serviceBound = true;
+            if (binder instanceof PlayerService.LocalBinder) {
+                PlayerService s = ((PlayerService.LocalBinder) binder).getService();
+                PlayerService.instance = s;
+                onServiceReady();
+            }
+        }
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            serviceBound = false;
+        }
+    };
+
+    void startAndBindService() {
+        Intent svc = new Intent(this, PlayerService.class);
+        try { startService(svc); } catch (Exception ignored) {}
+        if (!serviceBound) {
+            try { bindService(svc, serviceConnection, Context.BIND_AUTO_CREATE); } catch (Exception ignored) {}
+        }
+    }
+
+    void runWithService(Runnable action) {
+        PlayerService s = PlayerService.instance;
+        if (s != null) {
+            action.run();
+        } else {
+            pendingServiceActions.add(action);
+            startAndBindService();
+        }
+    }
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -162,7 +203,7 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         setContentView(root);
         root.setOnApplyWindowInsetsListener((v, insets) -> { pushInsets(insets); return insets; });
 
-        startService(new Intent(this, PlayerService.class));
+        startAndBindService();
         sensorMgr = new SmartSensorManager(this, this);
         sensorMgr.configure(prefs.getBoolean("flip_pause", false), prefs.getBoolean("pocket_guard", false));
         pendingIntent = getIntent();
@@ -182,8 +223,21 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
             if (s != null) {
                 s.listener = this;
                 s.setSurfaceView(video);
+                boolean hadPending = !pendingCommands.isEmpty() || !pendingServiceActions.isEmpty();
+                if (!pendingServiceActions.isEmpty()) {
+                    List<Runnable> actions = new ArrayList<>(pendingServiceActions);
+                    pendingServiceActions.clear();
+                    for (Runnable r : actions) r.run();
+                }
+                if (!pendingCommands.isEmpty()) {
+                    List<String> cmds = new ArrayList<>(pendingCommands);
+                    pendingCommands.clear();
+                    for (String c : cmds) run(c);
+                }
                 if (pageReady) {
-                    s.prepareRemembered(prefs.getBoolean("resume", true), prefs.getBoolean("rewind5s", true));
+                    if (!hadPending) {
+                        s.prepareRemembered(prefs.getBoolean("resume", true), prefs.getBoolean("rewind5s", true));
+                    }
                     pushState();
                 }
             }
@@ -196,6 +250,9 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         activeInstance = this;
         pickerBusy = false;
         PlayerService s = PlayerService.instance;
+        if (s == null || !serviceBound) {
+            startAndBindService();
+        }
         if (s != null) {
             s.listener = this;
             s.setSurfaceView(video);
@@ -220,6 +277,10 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         if (sensorMgr != null) sensorMgr.release();
         PlayerService s = PlayerService.instance;
         if (s != null && s.listener == this) { s.listener = null; s.setSurfaceView(null); s.setSurface(null); }
+        if (serviceBound) {
+            try { unbindService(serviceConnection); } catch (Exception ignored) {}
+            serviceBound = false;
+        }
         web.destroy();
         super.onDestroy();
     }
@@ -259,7 +320,10 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     public boolean onKeyDown(int code, KeyEvent e) {
         PlayerService s = PlayerService.instance;
         if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
-            if (s != null && s.exo != null) s.exo.setVolume(1f);
+            if (s != null) {
+                s.currentVolumeGain = 1.0f;
+                if (s.exo != null) s.exo.setVolume(1f);
+            }
             lastVolumeStep = -1;
             main.postDelayed(() -> {
                 if (am != null) {
@@ -463,9 +527,151 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         openUris(uris, true, false);
     }
 
+    static final class FolderQueue {
+        final List<PlayerService.Item> items;
+        final int startIndex;
+        FolderQueue(List<PlayerService.Item> items, int startIndex) {
+            this.items = items;
+            this.startIndex = startIndex;
+        }
+    }
+
+    /**
+     * Scans a local directory for sibling media files of the same kind (video or audio),
+     * sorted in natural alphanumeric order, and returns the queue + index of the clicked file.
+     */
+    static FolderQueue buildFileFolderQueue(File targetFile, String targetKind) {
+        List<PlayerService.Item> out = new ArrayList<>();
+        if (targetFile == null) return new FolderQueue(out, 0);
+        File parent = targetFile.getParentFile();
+        if (parent == null || !parent.isDirectory()) return new FolderQueue(out, 0);
+        File[] files = parent.listFiles();
+        if (files == null || files.length == 0) return new FolderQueue(out, 0);
+        List<File> matching = new ArrayList<>();
+        boolean wantVideo = "video".equals(targetKind);
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String ext = MediaFormats.ext(f.getName());
+            boolean isMatch = wantVideo ? MediaFormats.isVideoExt(ext) : MediaFormats.isAudioExt(ext);
+            if (isMatch || f.getName().equals(targetFile.getName())) {
+                matching.add(f);
+            }
+        }
+        matching.sort((a, b) -> PlayerService.compareNatural(a.getName(), b.getName()));
+        int startIdx = 0;
+        for (int i = 0; i < matching.size(); i++) {
+            File f = matching.get(i);
+            if (f.getName().equals(targetFile.getName())) startIdx = i;
+            out.add(new PlayerService.Item(f.toURI().toString(), MediaFormats.stripExt(f.getName()), targetKind));
+        }
+        return new FolderQueue(out, startIdx);
+    }
+
+    /**
+     * Discovers sibling media files in the same folder when opening a single video or audio file,
+     * so playback automatically continues to the next file in that folder when the current clip finishes.
+     */
+    FolderQueue resolveSameFolderQueue(Uri targetUri, String targetName, String targetKind) {
+        if ("file".equals(targetUri.getScheme()) && targetUri.getPath() != null) {
+            return buildFileFolderQueue(new File(targetUri.getPath()), targetKind);
+        }
+        boolean vid = "video".equals(targetKind);
+        String perm = Build.VERSION.SDK_INT >= 33
+                ? (vid ? Manifest.permission.READ_MEDIA_VIDEO : Manifest.permission.READ_MEDIA_AUDIO)
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+        if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        Uri base = vid ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+        String folderCol = Build.VERSION.SDK_INT >= 29 ? MediaStore.MediaColumns.RELATIVE_PATH : MediaStore.MediaColumns.DATA;
+        String folderVal = null;
+
+        // 1. Try direct MediaStore lookup if URI is already a MediaStore content URI
+        if ("media".equals(targetUri.getAuthority())) {
+            try (Cursor c = getContentResolver().query(targetUri, new String[]{folderCol}, null, null, null)) {
+                if (c != null && c.moveToFirst()) folderVal = c.getString(0);
+            } catch (Exception ignored) {}
+        }
+
+        // 2. Try decoding folder path from SAF ExternalStorage document ID (e.g. primary:Movies/Clips/ep1.mp4)
+        if (folderVal == null && Build.VERSION.SDK_INT >= 29 && "com.android.externalstorage.documents".equals(targetUri.getAuthority())) {
+            try {
+                String docId = DocumentsContract.getDocumentId(targetUri);
+                if (docId != null && docId.contains(":")) {
+                    String rel = docId.substring(docId.indexOf(':') + 1);
+                    int slash = rel.lastIndexOf('/');
+                    folderVal = slash >= 0 ? rel.substring(0, slash + 1) : "";
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // 3. Fallback: locate folder by matching DISPLAY_NAME in MediaStore
+        if (folderVal == null && targetName != null && !targetName.isEmpty()) {
+            try (Cursor c = getContentResolver().query(base, new String[]{folderCol},
+                    MediaStore.MediaColumns.DISPLAY_NAME + "=?", new String[]{targetName}, null)) {
+                if (c != null && c.moveToFirst()) folderVal = c.getString(0);
+            } catch (Exception ignored) {}
+        }
+
+        if (folderVal == null) return null;
+        if (Build.VERSION.SDK_INT < 29) {
+            int k = folderVal.lastIndexOf('/');
+            if (k <= 0) return null;
+            folderVal = folderVal.substring(0, k + 1);
+        }
+
+        List<String[]> rows = new ArrayList<>();
+        String sel = Build.VERSION.SDK_INT >= 29
+                ? MediaStore.MediaColumns.RELATIVE_PATH + "=?"
+                : MediaStore.MediaColumns.DATA + " LIKE ?";
+        String[] selArgs = new String[]{ Build.VERSION.SDK_INT >= 29 ? folderVal : (folderVal + "%") };
+        try (Cursor c = getContentResolver().query(base,
+                new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.TITLE, folderCol},
+                sel, selArgs, null)) {
+            while (c != null && c.moveToNext()) {
+                if (Build.VERSION.SDK_INT < 29) {
+                    String dataPath = c.getString(3);
+                    if (dataPath == null) continue;
+                    int slash = dataPath.lastIndexOf('/');
+                    if (slash <= 0 || !dataPath.substring(0, slash + 1).equals(folderVal)) continue;
+                }
+                long id = c.getLong(0);
+                String dName = c.getString(1);
+                String title = c.getString(2);
+                if (dName == null) dName = title != null ? title : "";
+                String uriStr = ContentUris.withAppendedId(base, id).toString();
+                String cleanTitle = (title != null && !title.isEmpty()) ? title : MediaFormats.stripExt(dName);
+                rows.add(new String[]{uriStr, dName, cleanTitle});
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        if (rows.size() <= 1) return null;
+        rows.sort((a, b) -> PlayerService.compareNatural(a[1], b[1]));
+        List<PlayerService.Item> items = new ArrayList<>();
+        int startIdx = -1;
+        String targetUriStr = targetUri.toString();
+        for (int i = 0; i < rows.size(); i++) {
+            String[] r = rows.get(i);
+            if (r[0].equals(targetUriStr) || (targetName != null && targetName.equalsIgnoreCase(r[1]))) {
+                startIdx = i;
+            }
+            items.add(new PlayerService.Item(r[0], r[2], targetKind));
+        }
+        if (startIdx < 0) {
+            // Keep the exact clicked URI included in the folder queue
+            PlayerService.Item clicked = new PlayerService.Item(targetUriStr, MediaFormats.stripExt(targetName), targetKind);
+            items.add(0, clicked);
+            startIdx = 0;
+        }
+        return new FolderQueue(items, startIdx);
+    }
+
     void openUris(List<Uri> uris, boolean playNow, boolean persist) {
         io.execute(() -> {
             List<PlayerService.Item> items = new ArrayList<>();
+            int startIndex = 0;
+            boolean replacedFolder = false;
             for (Uri u : uris) {
                 if (persist) {
                     try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
@@ -480,11 +686,29 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
                 if (kind == null) kind = "video"; // Universal fallback: let the engine try to demux any selected file
                 items.add(new PlayerService.Item(u.toString(), MediaFormats.stripExt(name), kind));
             }
+            // When opening a single file to play now, auto-load sibling files from the same folder so auto-next works seamlessly
+            if (playNow && uris.size() == 1 && items.size() == 1) {
+                Uri singleUri = uris.get(0);
+                String singleName = displayName(singleUri);
+                FolderQueue fq = resolveSameFolderQueue(singleUri, singleName, items.get(0).kind);
+                if (fq != null && fq.items.size() > 1) {
+                    items = fq.items;
+                    startIndex = fq.startIndex;
+                    replacedFolder = true;
+                }
+            }
+            final List<PlayerService.Item> finalItems = items;
+            final int finalStart = startIndex;
+            final boolean useReplace = playNow && (replacedFolder || finalItems.size() > 1);
             main.post(() -> {
-                PlayerService s = PlayerService.instance;
-                if (s == null || items.isEmpty()) { js("OP.toast('nothing_to_play')"); return; }
-                s.add(items, playNow);
-                js("OP.added(" + items.size() + ")");
+                if (finalItems.isEmpty()) { js("OP.toast('nothing_to_play')"); return; }
+                runWithService(() -> {
+                    PlayerService s = PlayerService.instance;
+                    if (s == null) return;
+                    if (useReplace) s.replace(finalItems, finalStart);
+                    else s.add(finalItems, playNow);
+                    js("OP.added(" + finalItems.size() + ")");
+                });
             });
         });
     }
@@ -727,11 +951,13 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
             } catch (Exception e) { js("OP.toast('list_load_failed')"); return; }
             final int sk = skipped;
             main.post(() -> {
-                PlayerService s = PlayerService.instance;
-                if (s == null) return;
                 if (items.isEmpty()) { js("OP.toast('list_empty|" + sk + "')"); return; }
-                s.replace(items, 0);
-                js("OP.toast(" + JSONObject.quote("list_loaded|" + items.size() + "|" + sk) + ")");
+                runWithService(() -> {
+                    PlayerService s = PlayerService.instance;
+                    if (s == null) return;
+                    s.replace(items, 0);
+                    js("OP.toast(" + JSONObject.quote("list_loaded|" + items.size() + "|" + sk) + ")");
+                });
             });
         });
     }
@@ -909,8 +1135,9 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
                 main.postAtFrontOfQueue(() -> {
                     volumeScheduled.set(false);
                     PlayerService s = PlayerService.instance;
-                    if (s != null && s.exo != null) {
-                        s.exo.setVolume(pendingSubGain);
+                    if (s != null) {
+                        s.currentVolumeGain = pendingSubGain;
+                        if (s.exo != null) s.exo.setVolume(pendingSubGain);
                     }
                 });
             }
@@ -936,11 +1163,32 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         }
     }
 
+    static boolean needsPlayerService(String action) {
+        if (action == null) return false;
+        switch (action) {
+            case "play": case "toggle": case "next": case "prev":
+            case "seek": case "seekBy": case "speed": case "repeat":
+            case "abLoop": case "abClear": case "decoder": case "shuffle":
+            case "remove": case "move": case "clear": case "sleep":
+            case "track": case "subTrack": case "playList": case "fx":
+            case "dspExtras": case "mediaInfo": case "snapshot": case "exportClip":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     void run(String json) {
         PlayerService s = PlayerService.instance;
         try {
             JSONObject o = new JSONObject(json);
             String a = o.optString("a");
+            // If PlayerService was stopped by Android while idle, revive it automatically and replay this command!
+            if (s == null && needsPlayerService(a)) {
+                pendingCommands.add(json);
+                startAndBindService();
+                return;
+            }
             switch (a) {
                 case "play": if (s != null) s.play(o.optInt("i")); break;
                 case "toggle": if (s != null) s.toggle(); break;

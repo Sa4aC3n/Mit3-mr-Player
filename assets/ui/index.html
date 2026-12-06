@@ -706,6 +706,11 @@ function renderState() {
 
   const vid = S.video && S.kind === "video";
   if (vid !== videoShown) setVideo(vid);
+  // If a video finishes or pauses in fullscreen, automatically keep overlay controls visible so the user is never stuck on a frozen frame
+  if (videoShown && !S.playing) {
+    clearTimeout(hideTimer);
+    $("vOverlay").classList.remove("hide");
+  }
 
   if (it && it.uri !== artFor) {
     artFor = it.uri;
@@ -866,6 +871,7 @@ $("libList").addEventListener("click", (e) => {
 });
 function playFromLib(i, shuffle) {
   if (!libShown.length) return;
+  videoSuppressed = "";
   let list = libShown.map((x) => ({ uri: x.uri, title: x.title, kind: x.kind }));
   let start = i;
   if (shuffle) { list = list.sort(() => Math.random() - 0.5); start = 0; }
@@ -895,7 +901,7 @@ $("plList").addEventListener("click", (e) => {
   if (m) { itemMenu(+m.dataset.more); return; }
   if (e.target.closest("[data-grip]")) return;
   const r = e.target.closest("[data-pl]");
-  if (r) send({ a: "play", i: +r.dataset.pl });
+  if (r) { videoSuppressed = ""; send({ a: "play", i: +r.dataset.pl }); showTab("vPlayer"); }
 });
 (() => {
   let drag = null;
@@ -1425,9 +1431,9 @@ function renderVaultSheet() {
 
 /* ---------- actions ---------- */
 const ACTS = {
-  toggle: () => send({ a: "toggle" }), next: () => send({ a: "next" }), prev: () => send({ a: "prev" }),
+  toggle: () => send({ a: "toggle" }), next: () => { videoSuppressed = ""; send({ a: "next" }); }, prev: () => { videoSuppressed = ""; send({ a: "prev" }); },
   library: () => showTab("vLibrary"),
-  openFiles: () => send({ a: "openFiles" }), openFolder: () => send({ a: "openFolder" }),
+  openFiles: () => { videoSuppressed = ""; send({ a: "openFiles" }); }, openFolder: () => { videoSuppressed = ""; send({ a: "openFolder" }); },
   addFiles: () => send({ a: "openFiles", append: true }), addFolder: () => send({ a: "openFolder", append: true }),
   saveList: () => S.list.length ? send({ a: "saveList" }) : toast(T("The playlist is empty")),
   loadList: () => send({ a: "loadList" }),
