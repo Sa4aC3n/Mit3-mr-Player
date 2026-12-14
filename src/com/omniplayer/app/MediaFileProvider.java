@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * FileUriExposedException on Android 7+.
  */
 public final class MediaFileProvider extends ContentProvider {
-    public static final String AUTHORITY = "com.omniplayer.app.share";
+    public static final String AUTHORITY = "com.mit3mr.player.share";
     private static final Map<String, File> SHARED_TOKENS = new ConcurrentHashMap<>();
 
     public static Uri registerFileForShare(File file) {

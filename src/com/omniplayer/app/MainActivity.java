@@ -92,9 +92,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class MainActivity extends ComponentActivity implements PlayerService.Listener, SmartSensorManager.Listener {
     static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_SAVE_LIST = 13, REQ_LOAD_LIST = 14, REQ_SUBS = 15, REQ_VAULT = 16, REQ_RENAME_WRITE = 17, REQ_M3U_LIVE = 18, REQ_PERM = 20;
-    static final String PIP_ACT_PREV = "com.omniplayer.app.PIP_PREV";
-    static final String PIP_ACT_TOGGLE = "com.omniplayer.app.PIP_TOGGLE";
-    static final String PIP_ACT_NEXT = "com.omniplayer.app.PIP_NEXT";
+    static final String PIP_ACT_PREV = "com.mit3mr.player.PIP_PREV";
+    static final String PIP_ACT_TOGGLE = "com.mit3mr.player.PIP_TOGGLE";
+    static final String PIP_ACT_NEXT = "com.mit3mr.player.PIP_NEXT";
     static MainActivity activeInstance;
     boolean pipReceiverRegistered = false;
 

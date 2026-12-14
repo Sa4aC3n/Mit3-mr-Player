@@ -125,7 +125,7 @@
 
         <provider
             android:name=".MediaFileProvider"
-            android:authorities="com.omniplayer.app.share"
+            android:authorities="${applicationId}.share"
             android:exported="false"
             android:grantUriPermissions="true" />
 

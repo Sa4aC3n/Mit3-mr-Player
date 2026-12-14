@@ -18,7 +18,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.omniplayer.app"
+        applicationId = "com.mit3mr.player"
         minSdk = 26
         targetSdk = 36
         versionCode = 103
