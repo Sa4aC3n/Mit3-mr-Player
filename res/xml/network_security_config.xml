@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Mit3'mr Player has zero hardcoded remote backends, zero analytics, and zero ads.
+        Cleartext HTTP is permitted solely so user-loaded IPTV M3U/M3U8 playlists containing
+        standard HTTP live broadcast streams can play in ExoPlayer when explicitly opened by the user.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

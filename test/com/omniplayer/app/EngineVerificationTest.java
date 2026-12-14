@@ -457,4 +457,48 @@ public class EngineVerificationTest {
             tempDir.delete();
         }
     }
+
+    @Test
+    public void testM3uLiveIptvParserAndPersistence() throws Exception {
+        String sampleM3u = "#EXTM3U\n"
+                + "#EXTINF:-1 tvg-id=\"ch1\" tvg-name=\"Nile Sports\" tvg-logo=\"https://example.com/logo.png\" group-title=\"Sports\",قناة النيل الرياضية HD\n"
+                + "#EXTVLCOPT:http-user-agent=CustomIPTV/2.0\n"
+                + "#EXTVLCOPT:http-referrer=https://example.com/\n"
+                + "https://stream.example.com/live/sports1.m3u8\n"
+                + "#EXTINF:-1 group-title=\"News\",Al Qahera News\n"
+                + "http://stream.example.com:8080/live/news.ts|User-Agent=PipeUA&Referer=http://ref.test/\n"
+                + "#EXTGRP:Movies\n"
+                + "#EXTINF:-1,Classic Cinema\n"
+                + "https://stream.example.com/cinema/master.m3u8\n";
+
+        List<M3uParser.Channel> channels = M3uParser.parse(sampleM3u);
+        assertEquals(3, channels.size());
+
+        assertEquals("قناة النيل الرياضية HD", channels.get(0).name);
+        assertEquals("Sports", channels.get(0).group);
+        assertEquals("CustomIPTV/2.0", channels.get(0).userAgent);
+        assertEquals("https://example.com/", channels.get(0).referrer);
+        assertTrue(channels.get(0).isLive);
+
+        assertEquals("Al Qahera News", channels.get(1).name);
+        assertEquals("News", channels.get(1).group);
+        assertEquals("http://stream.example.com:8080/live/news.ts", channels.get(1).url);
+        assertEquals("PipeUA", channels.get(1).userAgent);
+        assertEquals("http://ref.test/", channels.get(1).referrer);
+
+        assertEquals("Movies", channels.get(2).group);
+
+        // Verify persistence save & reload round-trip on disk
+        java.io.File tmp = java.io.File.createTempFile("mit3mr_iptv_", ".json");
+        try {
+            M3uParser.saveChannels(tmp, channels);
+            assertTrue(tmp.exists() && tmp.length() > 0);
+            org.json.JSONArray loaded = M3uParser.loadSavedChannels(tmp);
+            assertEquals(3, loaded.length());
+            assertEquals("قناة النيل الرياضية HD", loaded.getJSONObject(0).getString("title"));
+            assertTrue(loaded.getJSONObject(0).getBoolean("live"));
+        } finally {
+            tmp.delete();
+        }
+    }
 }

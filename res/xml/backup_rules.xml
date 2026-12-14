@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude private Secret Vault files and thumbnail caches from Android Auto Backup -->
+    <exclude domain="file" path="pharaoh_vault" />
+    <exclude domain="cache" path="." />
+</full-backup-content>

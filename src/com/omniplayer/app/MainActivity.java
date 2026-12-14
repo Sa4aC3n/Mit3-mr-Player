@@ -2,10 +2,11 @@ package com.omniplayer.app;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
 import android.app.RecoverableSecurityException;
+import android.app.RemoteAction;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -13,14 +14,20 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.drawable.Icon;
 import android.media.AudioManager;
 import android.media.MediaScannerConnection;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -38,8 +45,6 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
@@ -51,14 +56,26 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import androidx.activity.ComponentActivity;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,14 +85,18 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Main Screen for OmniPlayer:
- * Hardware-accelerated video SurfaceView at the back + Glassmorphic WebView UI
- * (assets/ui/index.html) on top. Supports 80+ formats offline, Picture-in-Picture (PiP),
- * A-B Repeat, True 10-band DSP EQ, and full RTL Arabic / English themes.
+ * Main Screen for Mit3'mr Player:
+ * - Official AndroidX ComponentActivity with EdgeToEdge.enable(), WindowInsetsCompat, and Predictive Back
+ * - Flagship Picture-in-Picture (PiP) with Auto-Enter, Seamless Resize, SourceRectHint & RemoteActions
+ * - Hardware-accelerated video SurfaceView + Glassmorphic WebView UI supporting 89+ offline formats & Live M3U IPTV
  */
-public class MainActivity extends Activity implements PlayerService.Listener, SmartSensorManager.Listener {
-    static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_SAVE_LIST = 13, REQ_LOAD_LIST = 14, REQ_SUBS = 15, REQ_VAULT = 16, REQ_RENAME_WRITE = 17, REQ_PERM = 20;
+public class MainActivity extends ComponentActivity implements PlayerService.Listener, SmartSensorManager.Listener {
+    static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_SAVE_LIST = 13, REQ_LOAD_LIST = 14, REQ_SUBS = 15, REQ_VAULT = 16, REQ_RENAME_WRITE = 17, REQ_M3U_LIVE = 18, REQ_PERM = 20;
+    static final String PIP_ACT_PREV = "com.omniplayer.app.PIP_PREV";
+    static final String PIP_ACT_TOGGLE = "com.omniplayer.app.PIP_TOGGLE";
+    static final String PIP_ACT_NEXT = "com.omniplayer.app.PIP_NEXT";
     static MainActivity activeInstance;
+    boolean pipReceiverRegistered = false;
 
     // Pending Scoped Storage rename state (API 29 RecoverableSecurityException / API 30+ createWriteRequest)
     Uri pendingRenameMediaUri;
@@ -148,16 +169,16 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle b) {
+        EdgeToEdge.enable(this);
         super.onCreate(b);
         activeInstance = this;
         prefs = getSharedPreferences("ui", MODE_PRIVATE);
         Window w = getWindow();
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 28) w.getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false);
-        else w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        if (Build.VERSION.SDK_INT >= 28) {
+            w.getAttributes().layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         am = (AudioManager) getSystemService(AUDIO_SERVICE);
         if (am != null) {
@@ -213,8 +234,26 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         });
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
-        root.setOnApplyWindowInsetsListener((v, insets) -> { pushInsets(insets); return insets; });
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            pushInsetsCompat(insets);
+            return insets;
+        });
 
+        // Register Predictive Back gesture handler (Android 13–16 OnBackPressedDispatcher)
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (!pageReady) {
+                    moveTaskToBack(true);
+                    return;
+                }
+                web.evaluateJavascript("window.OP&&OP.back?OP.back():false", v -> {
+                    if (!"true".equals(v)) moveTaskToBack(true);
+                });
+            }
+        });
+
+        registerPipReceiver();
         startAndBindService();
         sensorMgr = new SmartSensorManager(this, this);
         sensorMgr.configure(prefs.getBoolean("flip_pause", false), prefs.getBoolean("pocket_guard", false));
@@ -287,6 +326,10 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     protected void onDestroy() {
         if (activeInstance == this) activeInstance = null;
         if (sensorMgr != null) sensorMgr.release();
+        if (pipReceiverRegistered) {
+            try { unregisterReceiver(pipReceiver); } catch (Exception ignored) {}
+            pipReceiverRegistered = false;
+        }
         PlayerService s = PlayerService.instance;
         if (s != null && s.listener == this) { s.listener = null; s.setSurfaceView(null); s.setSurface(null); }
         if (serviceBound) {
@@ -321,14 +364,6 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
     String cur(PlayerService s) { return s.index >= 0 && s.index < s.list.size() ? s.list.get(s.index).kind : ""; }
 
     @Override
-    public void onBackPressed() {
-        if (!pageReady) { super.onBackPressed(); return; }
-        web.evaluateJavascript("window.OP&&OP.back?OP.back():false", v -> {
-            if (!"true".equals(v)) moveTaskToBack(true);
-        });
-    }
-
-    @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         PlayerService s = PlayerService.instance;
         if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
@@ -354,31 +389,112 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         return super.onKeyDown(code, e);
     }
 
-    // ---- Picture-in-Picture (PiP) Support -----------------------------------
+    // ---- Flagship Picture-in-Picture (PiP) Support --------------------------
+
+    final BroadcastReceiver pipReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
+            PlayerService s = PlayerService.instance;
+            if (s == null) return;
+            switch (intent.getAction()) {
+                case PIP_ACT_PREV: s.prev(); break;
+                case PIP_ACT_TOGGLE: s.toggle(); break;
+                case PIP_ACT_NEXT: s.next(true); break;
+            }
+            updatePipParams();
+        }
+    };
+
+    private void registerPipReceiver() {
+        if (pipReceiverRegistered) return;
+        IntentFilter f = new IntentFilter();
+        f.addAction(PIP_ACT_PREV);
+        f.addAction(PIP_ACT_TOGGLE);
+        f.addAction(PIP_ACT_NEXT);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(pipReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(pipReceiver, f);
+        }
+        pipReceiverRegistered = true;
+    }
+
+    private PictureInPictureParams buildPipParams() {
+        PlayerService s = PlayerService.instance;
+        boolean playing = s != null && s.isPlaying();
+        boolean videoActive = s != null && ("video".equals(cur(s)) || (s.videoW > 0 && s.videoH > 0));
+        int w = (s != null && s.videoW > 0) ? s.videoW : 16;
+        int h = (s != null && s.videoH > 0) ? s.videoH : 9;
+        // Android requires PiP aspect ratio strictly inside [1/2.39 .. 2.39/1]
+        float ratioF = (float) w / Math.max(1, h);
+        Rational ratio;
+        if (ratioF > 2.35f) ratio = new Rational(235, 100);
+        else if (ratioF < 0.43f) ratio = new Rational(43, 100);
+        else ratio = new Rational(Math.max(1, w), Math.max(1, h));
+
+        List<RemoteAction> actions = new ArrayList<>();
+        PendingIntent piPrev = PendingIntent.getBroadcast(this, 101, new Intent(PIP_ACT_PREV).setPackage(getPackageName()), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent piToggle = PendingIntent.getBroadcast(this, 102, new Intent(PIP_ACT_TOGGLE).setPackage(getPackageName()), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent piNext = PendingIntent.getBroadcast(this, 103, new Intent(PIP_ACT_NEXT).setPackage(getPackageName()), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        actions.add(new RemoteAction(Icon.createWithResource(this, android.R.drawable.ic_media_previous), "Previous", "Previous", piPrev));
+        actions.add(new RemoteAction(
+                Icon.createWithResource(this, playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play),
+                playing ? "Pause" : "Play", playing ? "Pause" : "Play", piToggle));
+        actions.add(new RemoteAction(Icon.createWithResource(this, android.R.drawable.ic_media_next), "Next", "Next", piNext));
+
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
+                .setAspectRatio(ratio)
+                .setActions(actions);
+        Rect rect = new Rect();
+        if (video != null && video.getGlobalVisibleRect(rect) && !rect.isEmpty()) {
+            builder.setSourceRectHint(rect);
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setAutoEnterEnabled(videoActive && playing);
+            builder.setSeamlessResizeEnabled(true);
+        }
+        return builder.build();
+    }
+
+    void updatePipParams() {
+        if (Build.VERSION.SDK_INT < 26 || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return;
+        try {
+            setPictureInPictureParams(buildPipParams());
+        } catch (Throwable ignored) {}
+    }
 
     void enterPip() {
-        if (Build.VERSION.SDK_INT < 26) {
+        if (Build.VERSION.SDK_INT < 26 || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             js("OP.toast('pip_unsupported')");
             return;
         }
         try {
-            PlayerService s = PlayerService.instance;
-            int w = (s != null && s.videoW > 0) ? s.videoW : 16;
-            int h = (s != null && s.videoH > 0) ? s.videoH : 9;
-            Rational ratio = new Rational(Math.max(1, Math.min(w, h * 2)), Math.max(1, Math.min(h, w * 2)));
-            PictureInPictureParams params = new PictureInPictureParams.Builder()
-                    .setAspectRatio(ratio)
-                    .build();
-            enterPictureInPictureMode(params);
+            enterPictureInPictureMode(buildPipParams());
         } catch (Throwable t) {
             Log.w(PlayerService.TAG, "pip", t);
+            js("OP.toast('pip_unsupported')");
         }
     }
 
     @Override
-    public void onPictureInPictureModeChanged(boolean isInPip) {
-        super.onPictureInPictureModeChanged(isInPip);
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Auto-enter PiP on Android 8–11 when user presses Home while watching a playing video (API 31+ uses setAutoEnterEnabled)
+        if (Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31 && !isInPictureInPictureMode() && !pickerBusy) {
+            PlayerService s = PlayerService.instance;
+            if (s != null && s.isPlaying() && "video".equals(cur(s))) {
+                enterPip();
+            }
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPip, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPip, newConfig);
         js("OP.pip(" + isInPip + ")");
+        PlayerService s = PlayerService.instance;
+        if (s != null) layoutVideo(s.videoW > 0 ? s.videoW : 1280, s.videoH > 0 ? s.videoH : 720);
     }
 
     // ---- WebView Bridge <-> App ---------------------------------------------
@@ -392,7 +508,8 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
             s.prepareRemembered(prefs.getBoolean("resume", true), prefs.getBoolean("rewind5s", true));
         }
         js("OP.boot(" + JSONObject.quote(bootJson().toString()) + ")");
-        pushInsets(root.getRootWindowInsets());
+        WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(root);
+        if (rootInsets != null) pushInsetsCompat(rootInsets);
         pushState();
         if (pendingIntent != null) { handleIntent(pendingIntent); pendingIntent = null; }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -420,6 +537,8 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
                     .put("hasAccel", sensorMgr != null && sensorMgr.hasAccelerometer())
                     .put("hasProximity", sensorMgr != null && sensorMgr.hasProximitySensor())
                     .put("vaultHasPin", VaultManager.hasPin(prefs))
+                    .put("iptvChannels", M3uParser.loadSavedChannels(getIptvStoreFile()))
+                    .put("lowRam", Thumbs.isLowRam(this))
                     .put("volume", am != null ? (am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / Math.max(1, maxMusicVolume)) : 50)
                     .put("sdk", Build.VERSION.SDK_INT);
         } catch (Exception ignored) {}
@@ -448,6 +567,7 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         }
         if (s.isPlaying() && videoOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        updatePipParams();
         js("OP.state(" + s.state() + ")");
     }
 
@@ -481,48 +601,27 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
         if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; video.setLayoutParams(lp); }
     }
 
-    void pushInsets(WindowInsets in) {
+    void pushInsetsCompat(WindowInsetsCompat in) {
         if (in == null || !pageReady) return;
         float d = getResources().getDisplayMetrics().density;
-        int t, bt, l, r;
-        if (Build.VERSION.SDK_INT >= 30) {
-            android.graphics.Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            t = i.top; bt = i.bottom; l = i.left; r = i.right;
-        } else {
-            t = in.getSystemWindowInsetTop(); bt = in.getSystemWindowInsetBottom(); l = in.getSystemWindowInsetLeft(); r = in.getSystemWindowInsetRight();
-        }
-        js(String.format(Locale.US, "OP.insets(%.1f,%.1f,%.1f,%.1f)", t / d, r / d, bt / d, l / d));
+        Insets i = in.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+        js(String.format(Locale.US, "OP.insets(%.1f,%.1f,%.1f,%.1f)", i.top / d, i.right / d, i.bottom / d, i.left / d));
     }
 
     void immersive(boolean on) {
-        Window w = getWindow();
-        if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController c = w.getInsetsController();
-            if (c == null) return;
-            if (on) {
-                c.hide(WindowInsets.Type.systemBars());
-                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            } else c.show(WindowInsets.Type.systemBars());
+        WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (on) {
+            c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.hide(WindowInsetsCompat.Type.systemBars());
         } else {
-            int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            if (on) f |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-            w.getDecorView().setSystemUiVisibility(f);
+            c.show(WindowInsetsCompat.Type.systemBars());
         }
     }
 
     void lightBars(boolean light) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController c = getWindow().getInsetsController();
-            if (c != null) {
-                int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                c.setSystemBarsAppearance(light ? m : 0, m);
-            }
-        } else {
-            View d = getWindow().getDecorView();
-            int f = d.getSystemUiVisibility();
-            f = light ? (f | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) : (f & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-            d.setSystemUiVisibility(f);
-        }
+        WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        c.setAppearanceLightStatusBars(light);
+        c.setAppearanceLightNavigationBars(light);
     }
 
     // ---- Universal File & Folder Opening ------------------------------------
@@ -797,7 +896,112 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
             case REQ_LOAD_LIST: loadPlaylist(data.getData()); break;
             case REQ_SUBS: loadSubs(data.getData()); break;
             case REQ_VAULT: importToVault(data.getData()); break;
+            case REQ_M3U_LIVE: loadM3uLiveFile(data.getData()); break;
         }
+    }
+
+    // ---- Live IPTV M3U / M3U8 Channels Loader -------------------------------
+
+    File getIptvStoreFile() {
+        return new File(getFilesDir(), "iptv_channels.json");
+    }
+
+    boolean hasNetworkConnection() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    void loadM3uLiveFile(Uri from) {
+        if (from == null) return;
+        io.execute(() -> {
+            try (InputStream in = getContentResolver().openInputStream(from)) {
+                if (in == null) throw new Exception("no stream");
+                byte[] bytes = SubtitleParser.readStream(in, 10 << 20);
+                String text = new String(bytes, StandardCharsets.UTF_8);
+                List<M3uParser.Channel> channels = M3uParser.parse(text);
+                if (channels.isEmpty()) {
+                    js("OP.toast('m3u_empty')");
+                    return;
+                }
+                File store = getIptvStoreFile();
+                M3uParser.saveChannels(store, channels);
+                if (!store.exists() || store.length() == 0) throw new Exception("verify failed");
+                js("OP.iptvChannels(" + M3uParser.toJsonArray(channels) + ")");
+                js("OP.toast(" + JSONObject.quote("m3u_loaded|" + channels.size()) + ")");
+            } catch (Exception e) {
+                Log.w(PlayerService.TAG, "loadM3uLiveFile", e);
+                js("OP.toast('m3u_failed')");
+            }
+        });
+    }
+
+    void loadM3uLiveUrl(String urlStr) {
+        if (urlStr == null) return;
+        final String clean = urlStr.trim();
+        if (!clean.toLowerCase(Locale.US).startsWith("http://") && !clean.toLowerCase(Locale.US).startsWith("https://")) {
+            js("OP.toast('m3u_url_invalid')");
+            return;
+        }
+        if (!hasNetworkConnection()) {
+            js("OP.toast('m3u_no_internet')");
+            return;
+        }
+        js("OP.toast('m3u_loading')");
+        io.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL u = new URL(clean);
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(12_000);
+                conn.setReadTimeout(15_000);
+                conn.setRequestProperty("User-Agent", "Mit3mrPlayer/" + BuildInfo.VERSION + " (Android)");
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] buf = new byte[16384];
+                    int r, total = 0;
+                    while ((r = in.read(buf)) > 0) {
+                        total += r;
+                        if (total > (10 << 20)) break; // 10 MB safety cap
+                        bos.write(buf, 0, r);
+                    }
+                }
+                String text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                List<M3uParser.Channel> channels = M3uParser.parse(text);
+                if (channels.isEmpty()) {
+                    js("OP.toast('m3u_empty')");
+                    return;
+                }
+                File store = getIptvStoreFile();
+                M3uParser.saveChannels(store, channels);
+                if (!store.exists() || store.length() == 0) throw new Exception("verify failed");
+                js("OP.iptvChannels(" + M3uParser.toJsonArray(channels) + ")");
+                js("OP.toast(" + JSONObject.quote("m3u_loaded|" + channels.size()) + ")");
+            } catch (Exception e) {
+                Log.w(PlayerService.TAG, "loadM3uLiveUrl", e);
+                js("OP.toast('m3u_url_failed')");
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    void clearM3uLiveChannels() {
+        File store = getIptvStoreFile();
+        if (store.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            store.delete();
+        }
+        js("OP.iptvChannels([])");
+        js("OP.toast('m3u_cleared')");
     }
 
     void walk(Uri tree, String docId, List<Uri> out, int depth) {
@@ -1498,11 +1702,27 @@ public class MainActivity extends Activity implements PlayerService.Listener, Sm
                     List<PlayerService.Item> items = new ArrayList<>();
                     for (int k = 0; l != null && k < l.length(); k++) {
                         JSONObject it = l.getJSONObject(k);
-                        items.add(new PlayerService.Item(it.getString("uri"), it.optString("title"), it.optString("kind", "audio")));
+                        items.add(new PlayerService.Item(
+                                it.getString("uri"),
+                                it.optString("title"),
+                                it.optString("kind", "audio"),
+                                it.optString("group", ""),
+                                it.optString("userAgent", ""),
+                                it.optString("referrer", ""),
+                                it.optBoolean("live", false)));
                     }
                     if (o.optBoolean("append")) s.add(items, false); else s.replace(items, o.optInt("start"));
                     break;
                 }
+                case "loadM3uFile":
+                    start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_M3U_LIVE);
+                    break;
+                case "loadM3uUrl":
+                    loadM3uLiveUrl(o.optString("url", ""));
+                    break;
+                case "clearM3u":
+                    clearM3uLiveChannels();
+                    break;
                 case "fx": {
                     if (s == null) break;
                     JSONArray b = o.optJSONArray("bands");

@@ -48,6 +48,8 @@ import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
@@ -65,9 +67,13 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Core Playback & DSP Service for Mit3'mr Player:
@@ -101,22 +107,40 @@ public class PlayerService extends Service {
     }
 
     public static class Item {
-        public String uri, title, kind, badge; // kind: "audio" | "video"
+        public String uri, title, kind, badge, group, userAgent, referrer; // kind: "audio" | "video"
+        public boolean live;
         public Item(String u, String t, String k) {
+            this(u, t, k, "", "", "", M3uParser.isNetworkStream(u));
+        }
+        public Item(String u, String t, String k, String group, String userAgent, String referrer, boolean live) {
             uri = u;
             title = t;
             kind = k;
-            badge = MediaFormats.badgeFor(t.contains(".") ? t : u, k);
+            this.group = group == null ? "" : group;
+            this.userAgent = userAgent == null ? "" : userAgent;
+            this.referrer = referrer == null ? "" : referrer;
+            this.live = live || M3uParser.isNetworkStream(u);
+            badge = this.live ? "LIVE" : MediaFormats.badgeFor(t.contains(".") ? t : u, k);
         }
         public JSONObject json() throws Exception {
-            return new JSONObject().put("uri", uri).put("title", title).put("kind", kind).put("badge", badge);
+            return new JSONObject()
+                    .put("uri", uri)
+                    .put("title", title)
+                    .put("kind", kind)
+                    .put("badge", badge)
+                    .put("group", group)
+                    .put("live", live);
         }
     }
 
     final List<Item> list = new ArrayList<>();
     int index = -1;
     ExoPlayer exo;
+    DefaultHttpDataSource.Factory httpFactory;
     final DspAudioProcessor dspProcessor = new DspAudioProcessor();
+    final ExecutorService metaIo = Executors.newSingleThreadExecutor();
+    volatile String currentFilePath = "";
+    volatile String currentFolder = "";
     boolean prepared, wantPlay, resumeNext;
     int videoW, videoH;
     Surface surface;
@@ -234,8 +258,15 @@ public class PlayerService extends Service {
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
                         | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
 
+        httpFactory = new DefaultHttpDataSource.Factory()
+                .setUserAgent("Mit3mrPlayer/" + BuildInfo.VERSION + " (Android; ExoPlayer)")
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(12_000)
+                .setReadTimeoutMs(15_000);
+        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, httpFactory);
+
         exo = new ExoPlayer.Builder(this, rf)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(this, ef))
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory, ef))
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build();
 
@@ -508,10 +539,26 @@ public class PlayerService extends Service {
                 exo.setVideoSurface(surface);
             }
 
+            if (httpFactory != null) {
+                String ua = (it.userAgent != null && !it.userAgent.isEmpty())
+                        ? it.userAgent
+                        : ("Mit3mrPlayer/" + BuildInfo.VERSION + " (Android; ExoPlayer)");
+                httpFactory.setUserAgent(ua);
+                Map<String, String> headers = new HashMap<>();
+                if (it.referrer != null && !it.referrer.isEmpty()) {
+                    headers.put("Referer", it.referrer);
+                }
+                httpFactory.setDefaultRequestProperties(headers);
+            }
+
             MediaItem mediaItem = new MediaItem.Builder()
                     .setUri(Uri.parse(it.uri))
                     .build();
-            exo.setMediaItem(mediaItem, startPosMs > 0 ? startPosMs : 0L);
+            if (it.live) {
+                exo.setMediaItem(mediaItem);
+            } else {
+                exo.setMediaItem(mediaItem, startPosMs > 0 ? startPosMs : 0L);
+            }
             exo.setPlaybackParameters(new PlaybackParameters(speed, 1.0f));
             exo.setVolume(currentVolumeGain > 0.01f ? currentVolumeGain : 1.0f);
             exo.prepare();
@@ -529,12 +576,38 @@ public class PlayerService extends Service {
         }
 
         if (startPosMs < 0) {
+            resolveCurrentPathAsync(it, playGeneration);
             checkAutoSidecarSubtitles(it);
             loadArtAsync(it);
         }
         updateSession();
         changed();
         save();
+    }
+
+    private void resolveCurrentPathAsync(Item it, int gen) {
+        if (it == null) {
+            currentFilePath = "";
+            currentFolder = "";
+            return;
+        }
+        if (it.live || M3uParser.isNetworkStream(it.uri)) {
+            Uri u = Uri.parse(it.uri);
+            String host = u.getHost() != null ? u.getHost() : it.uri;
+            currentFolder = it.group != null && !it.group.isEmpty() ? it.group : "IPTV";
+            currentFilePath = (it.group != null && !it.group.isEmpty()) ? (it.group + " • " + host) : host;
+            return;
+        }
+        currentFilePath = "";
+        currentFolder = "";
+        metaIo.execute(() -> {
+            MediaFileManager.LocationInfo loc = MediaFileManager.resolveLocation(this, it.uri, it.title, it.kind);
+            if (gen == playGeneration) {
+                currentFilePath = loc.fullPath != null ? loc.fullPath : "";
+                currentFolder = loc.folder != null ? loc.folder : "";
+                main.post(this::changed);
+            }
+        });
     }
 
     public static int rewindTarget(int posMs, int durMs, int rewindMs) {
@@ -1094,15 +1167,19 @@ public class PlayerService extends Service {
                     || (exo != null && exo.getVideoFormat() != null);
             JSONArray viz = new JSONArray();
             for (int v : dspProcessor.getVisualizerBands()) viz.put(v);
+            boolean isLiveNow = (cur != null && cur.live) || (exo != null && exo.isCurrentMediaItemLive());
             o.put("list", a)
                     .put("index", index)
                     .put("playing", isPlaying() || (wantPlay && !prepared && cur != null))
                     .put("pos", position())
-                    .put("dur", duration())
+                    .put("dur", isLiveNow ? 0 : duration())
                     .put("title", cur != null ? cur.title : "")
                     .put("kind", hasVideoTrack ? "video" : (cur != null ? cur.kind : ""))
                     .put("uri", cur != null ? cur.uri : "")
                     .put("badge", cur != null ? cur.badge : "")
+                    .put("live", isLiveNow)
+                    .put("filePath", currentFilePath != null ? currentFilePath : "")
+                    .put("folder", currentFolder != null ? currentFolder : "")
                     .put("video", hasVideoTrack)
                     .put("w", videoW > 0 ? videoW : (hasVideoTrack ? 1280 : 0))
                     .put("h", videoH > 0 ? videoH : (hasVideoTrack ? 720 : 0))
